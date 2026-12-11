@@ -1,0 +1,1555 @@
+#include "game/world.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "game/net_client.hpp"
+#include "game/sfx.hpp"
+
+namespace hc {
+
+using json = nlohmann::json;
+static constexpr double TS = TILE_SIZE;
+static constexpr double WORLD_BOSS_BAR_RANGE = 1000;  // how close a hidden boss must be before its HP bar shows
+
+namespace {
+
+/** Splits a gem drop into pickups worth 20 / 5 / 1. */
+std::vector<int> splitGems(int value) {
+  std::vector<int> out;
+  for (int d : {20, 5, 1})
+    while (value >= d && out.size() < 8) value -= d, out.push_back(d);
+  return out;
+}
+const char* gemTexture(int v) { return v >= 20 ? "gem_red" : v >= 5 ? "gem_blue" : "gem_green"; }
+uint32_t gemColor(int v) { return v >= 20 ? 0xff7a8e : v >= 5 ? 0x7ab8ff : 0x6dff8a; }
+
+std::string fmtInt(double v) { return std::to_string((long long)std::llround(v)); }
+
+}  // namespace
+
+// ------------------------------------------------------------------ setup
+
+WorldScene::WorldScene(NetClient* net) : net_(net) {
+  auto& s = S();
+  world = buildWorld();
+  stats = A::getStats();
+
+  const Character& ch = character(s.hero.characterId);
+  player = std::make_unique<Player>(*this, world.startX * TS, world.startY * TS, ch);
+
+  createChests();
+  createBosses();
+  for (const auto& sp : world.spawns) spawnMonster(sp.type, sp.x * TS + TS / 2, sp.y * TS + TS - 6, sp.zone);
+
+  // camera: snap onto the hero, then fade in from black
+  camX_ = clampd(player->x - VIEW_W / 2.0, 0, world.width * TS - VIEW_W);
+  camY_ = clampd(player->y - 38 - VIEW_H / 2.0, 0, world.height * TS - VIEW_H);
+  flash(450, BLACK);
+
+  events().levelUp = [this](int) { levelUpFx(); };
+  events().consumed = [this](const std::string& id) {
+    uint32_t c = id == "potion" ? 0xff6b8a : id == "stamina" ? 0x7ddf64 : 0x6fa8ff;
+    burst(Burst::Spark, player->x, player->y - 40, 16, c);
+    if (id == "stamina") {
+      player->stamina = stats["stamina"];
+      player->exhausted = false;
+      player->freeSprintUntil = now + 10000;
+      A::setStamina(player->stamina);
+      floatText(player->x, player->y - 96, "Second breath!", rgb(0x9be36a), 24);
+    }
+  };
+  events().startRush = [this](const std::string& tier) { startRush(tier); };
+  events().debugWarp = [this] {  // --dev F8: in front of the Proving Grounds
+    player->x = (rush_arena::GATE_X1) * TS;
+    player->y = (rush_arena::GATE_Y - 1) * TS + TS - 6;
+    camX_ = clampd(player->x - VIEW_W / 2.0, 0, world.width * TS - VIEW_W);
+    camY_ = clampd(player->y - 38 - VIEW_H / 2.0, 0, world.height * TS - VIEW_H);
+  };
+  events().debugSummon = [this](const std::string& id) {
+    if (net_ && net_->online()) net_->debugSummon(id);
+  };
+  A::setRegion(regionAt((int)std::floor(world.startX), (int)std::floor(world.startY)));
+  totemX_ = (rush_arena::TOTEM_X + 0.5) * TS;
+  totemY_ = (rush_arena::TOTEM_Y + 1) * TS - 4;
+  initMinimap();
+}
+
+WorldScene::~WorldScene() {
+  events().levelUp = nullptr;
+  events().consumed = nullptr;
+  events().debugSummon = nullptr;
+  events().startRush = nullptr;
+  events().debugWarp = nullptr;
+  A::setWorldBossBar(std::nullopt);
+  S().rush.reset();
+  S().chargeLevel = -1;
+  if (miniTex_.id) UnloadTexture(miniTex_);
+}
+
+bool WorldScene::isAlive(const Enemy* e) const {
+  return std::any_of(monsters_.begin(), monsters_.end(), [&](auto& m) { return m.get() == e && m->active; });
+}
+
+std::vector<Target> WorldScene::targets() {
+  std::vector<Target> list;
+  for (auto& m : monsters_) {
+    if (!m->active || m->dead) continue;
+    if (m->isBoss && !static_cast<Boss*>(m.get())->engaged) continue;
+    list.push_back({m.get(), nullptr});
+  }
+  for (auto& [id, b] : worldBosses_) list.push_back({nullptr, b.get()});
+  return list;
+}
+
+void WorldScene::createChests() {
+  const auto& opened = S().world.chestsOpened;
+  for (const auto& c : CHESTS) {
+    bool was = std::find(opened.begin(), opened.end(), c.id) != opened.end();
+    chests_.push_back({c, c.x * TS + TS / 2, c.y * TS + TS / 2, was});
+  }
+}
+
+void WorldScene::createBosses() {
+  const auto& s = S();
+  for (const auto& cfg : BOSS_SITES) {
+    bool sealed = !cfg.sealedUntil.empty() && !A::bossDefeated(s, cfg.sealedUntil);
+    if (!sealed) setDoors(cfg, false);
+    // Gear the hero never picked up (died or reloaded first) waits where the boss fell.
+    std::string gear = A::heroGear(BOSS_TYPES.at(cfg.id).drops.gear, s);
+    if (A::bossDefeated(s, cfg.id) && !gear.empty() && !A::isOwned(gear)) {
+      auto p = spawnPickup("item", cfg.x * TS, cfg.y * TS, 1, gear);
+      p->setVelocity(0, 0);
+    }
+    if (A::bossPresent(s, cfg.id)) spawnBoss(cfg, A::bossTier(s, cfg.id));
+  }
+}
+
+std::shared_ptr<Boss> WorldScene::spawnBoss(const BossSite& cfg, int tier) {
+  RectF arena{cfg.arena.x0 * TS, cfg.arena.y0 * TS, (cfg.arena.x1 - cfg.arena.x0 + 1) * TS, (cfg.arena.y1 - cfg.arena.y0 + 1) * TS};
+  auto boss = std::make_shared<Boss>(*this, cfg, arena, tier);
+  monsters_.push_back(boss);
+  bosses_.push_back(boss);
+  return boss;
+}
+
+void WorldScene::returnBosses() {
+  const auto& s = S();
+  for (const auto& cfg : BOSS_SITES) {
+    bool here = std::any_of(bosses_.begin(), bosses_.end(), [&](auto& b) { return b->id == cfg.id; });
+    if (here || !A::bossPresent(s, cfg.id)) continue;
+    const Player& p = *player;
+    bool inArena = p.x >= cfg.arena.x0 * TS && p.x <= (cfg.arena.x1 + 1) * TS && p.y >= cfg.arena.y0 * TS &&
+                   p.y <= (cfg.arena.y1 + 2) * TS;
+    if (inArena) continue;  // never pop in on top of the hero; wait until they leave
+    auto boss = spawnBoss(cfg, A::bossTier(s, cfg.id));
+    boss->alpha = 0;
+    boss->tweens.add(&boss->alpha, 1, 800, now);
+    A::toast(boss->def.name + " has returned", "level", "", "Empowered ★" + std::to_string(boss->tier));
+  }
+}
+
+void WorldScene::setDoors(const BossSite& cfg, bool closed) {
+  for (auto [x, y] : cfg.doors) world.ids[y][x] = closed ? (int)T::gate : cfg.openTile;
+  miniDirty_ = true;
+}
+
+std::shared_ptr<Monster> WorldScene::spawnMonster(const std::string& type, double x, double y, const std::string& zone) {
+  auto m = std::make_shared<Monster>(*this, x, y, type, zone);
+  monsters_.push_back(m);
+  m->alpha = 0;
+  m->tweens.add(&m->alpha, 1, 300, now);
+  return m;
+}
+
+// ------------------------------------------------------------------ loop
+
+void WorldScene::update(double dt, const std::vector<int>& keysTapped) {
+  dtMs = dt;
+  now += dt;
+  for (int k : keysTapped) {
+    if (k == KEY_J || k == KEY_SPACE) tapped_.insert("attack");
+    else if (k == KEY_K) tapped_.insert("special");
+    else if (k == KEY_L) tapped_.insert("dash");
+    else if (k == KEY_E) tapped_.insert("interact");
+    else if (k == KEY_H) tapped_.insert("recall");
+    else if (k == KEY_U) tapped_.insert("ultimate");
+  }
+  PlayerInput in{
+      IsKeyDown(KEY_W) || IsKeyDown(KEY_UP),
+      IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN),
+      IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT),
+      IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT),
+      tapped_.count("attack") > 0,
+      IsKeyDown(KEY_J) || IsKeyDown(KEY_SPACE),
+      tapped_.count("special") || IsKeyDown(KEY_K),
+      tapped_.count("dash") || IsKeyDown(KEY_L),
+      IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT),
+      tapped_.count("recall") > 0,
+      tapped_.count("ultimate") > 0,
+  };
+  stats = A::getStats();
+  player->update(*this, now, in);
+  if (tapped_.count("interact")) interact();
+  tapped_.clear();
+
+  Player& p = *player;
+  for (size_t i = 0; i < monsters_.size(); i++) {
+    auto m = monsters_[i];  // spawns during think() may grow the list
+    if (m->dead || !m->active) continue;
+    bool far = std::abs(m->x - p.x) > 900 || std::abs(m->y - p.y) > 700;
+    if (far && !m->isBoss) {
+      m->setVelocity(0, 0);
+      continue;
+    }
+    m->think(*this, now);
+  }
+  for (auto& [id, b] : worldBosses_) b->tick(now, dt);
+  for (auto& b : fading_) b->tick(now, dt);
+
+  updateBosses();
+  updateRush();
+  updateProjectiles();
+  updatePickups();
+  physics();
+  timers.update(now);
+
+  // animation & effects
+  player->animate(dt);
+  player->tweens.update(now);
+  for (auto& m : monsters_) {
+    m->animate(dt);
+    m->tweens.update(now);
+  }
+  for (auto& it : pickups_) it->tweens.update(now);
+  for (auto& img : images_) img->tweens.update(now);
+  for (auto& r : rings_) r->tweens.update(now);
+  particles_.update(dt);
+  for (auto& t : texts_) {
+    double age = now - t.born;
+    t.y = t.y0 - 36 * ease::cubicOut(std::min(1.0, age / 850));
+    t.alpha = age < 450 ? 1 : std::max(0.0, 1 - (age - 450) / 400);
+  }
+
+  if (now >= nextTick_) {
+    nextTick_ = now + 200;
+    A::setRegion(regionAt((int)std::floor(p.x / TS), (int)std::floor((p.y - 10) / TS)));
+    updatePrompt();
+    updateWorldBossBar();
+  }
+  if (now >= nextRespawn_) {
+    nextRespawn_ = now + 3000;
+    respawnTick();
+  }
+  if (now >= nextRegen_) {
+    nextRegen_ = now + 1000;
+    regenTick();
+  }
+  if (net_) net_->update(now, dt, *player, S());
+  cleanup();
+  updateCamera();
+  updateMinimap();
+}
+
+void WorldScene::regenTick() {
+  if (player->mode == "dead") return;
+  const auto& hero = S().hero;
+  if (stats["hpRegen"] > 0 && hero.hp < stats["maxHp"]) A::heal(stats["hpRegen"]);
+  if (stats["mpRegen"] > 0 && hero.mp < stats["maxMp"]) A::restoreMp(stats["mpRegen"]);
+}
+
+void WorldScene::cleanup() {
+  monsters_.erase(std::remove_if(monsters_.begin(), monsters_.end(),
+                                 [](auto& m) {
+                                   if (m->active) return false;
+                                   if (m->isBoss)
+                                     for (auto& r : static_cast<Boss*>(m.get())->rings)
+                                       if (auto ring = r.lock()) ring->alive = false;
+                                   return true;
+                                 }),
+                  monsters_.end());
+  bosses_.erase(std::remove_if(bosses_.begin(), bosses_.end(), [](auto& b) { return !b->active; }), bosses_.end());
+  pickups_.erase(std::remove_if(pickups_.begin(), pickups_.end(), [](auto& p) { return !p->active; }), pickups_.end());
+  images_.erase(std::remove_if(images_.begin(), images_.end(), [](auto& i) { return !i->alive; }), images_.end());
+  rings_.erase(std::remove_if(rings_.begin(), rings_.end(), [](auto& r) { return !r->alive; }), rings_.end());
+  texts_.erase(std::remove_if(texts_.begin(), texts_.end(), [this](auto& t) { return now - t.born > 850; }), texts_.end());
+  fading_.erase(std::remove_if(fading_.begin(), fading_.end(), [](auto& b) { return b->dead; }), fading_.end());
+}
+
+// ------------------------------------------------------------------ physics (arcade-style AABB)
+
+bool WorldScene::solidTile(int tx, int ty) const {
+  if (!world.inMap(tx, ty)) return false;  // the world edge is handled by bounds
+  return isSolidTile(world.ids[ty][tx]);
+}
+
+void WorldScene::moveAxis(Actor& a, double d, bool horizontal) {
+  if (d == 0) return;
+  RectF before = a.body();
+  (horizontal ? a.x : a.y) += d;
+  if (!a.collideTiles) return;
+  RectF b = a.body();
+  int tx0 = (int)std::floor(b.left() / TS), tx1 = (int)std::floor((b.right() - 0.001) / TS);
+  int ty0 = (int)std::floor(b.top() / TS), ty1 = (int)std::floor((b.bottom() - 0.001) / TS);
+  double limit = d > 0 ? INFINITY : -INFINITY;
+  bool hit = false;
+  for (int ty = ty0; ty <= ty1; ty++) {
+    for (int tx = tx0; tx <= tx1; tx++) {
+      if (!solidTile(tx, ty)) continue;
+      RectF t{tx * TS, ty * TS, TS, TS};
+      // Ignore tiles we were already inside (e.g. a gate closing on us) so we can walk out.
+      bool wasInside = before.left() < t.right() && before.right() > t.left() && before.top() < t.bottom() && before.bottom() > t.top();
+      if (wasInside) continue;
+      if (horizontal) limit = d > 0 ? std::min(limit, t.left()) : std::max(limit, t.right());
+      else limit = d > 0 ? std::min(limit, t.top()) : std::max(limit, t.bottom());
+      hit = true;
+    }
+  }
+  if (!hit) return;
+  if (horizontal) {
+    a.x += d > 0 ? limit - b.right() : limit - b.left();
+    a.vx = 0;
+  } else {
+    a.y += d > 0 ? limit - b.bottom() : limit - b.top();
+    a.vy = 0;
+  }
+  a.blocked = true;
+}
+
+void WorldScene::step(Actor& a, double dt) {
+  if (!a.bodyEnabled || !a.active) return;
+  auto drag = [&](double& v, double d) {
+    if (d <= 0) return;
+    double dv = d * dt;
+    v = std::abs(v) <= dv ? 0 : v - std::copysign(dv, v);
+  };
+  drag(a.vx, a.dragX);
+  drag(a.vy, a.dragY);
+  a.blocked = false;
+  moveAxis(a, a.vx * dt, true);
+  moveAxis(a, a.vy * dt, false);
+  if (a.collideWorld) {
+    RectF b = a.body();
+    double W = world.width * TS, H = world.height * TS;
+    if (b.left() < 0) a.x -= b.left(), a.vx = 0, a.blocked = true;
+    if (b.right() > W) a.x -= b.right() - W, a.vx = 0, a.blocked = true;
+    if (b.top() < 0) a.y -= b.top(), a.vy = 0, a.blocked = true;
+    if (b.bottom() > H) a.y -= b.bottom() - H, a.vy = 0, a.blocked = true;
+  }
+}
+
+void WorldScene::separate(Actor& a, Actor& b) {
+  RectF ra = a.body(), rb = b.body();
+  double ox = std::min(ra.right(), rb.right()) - std::max(ra.left(), rb.left());
+  double oy = std::min(ra.bottom(), rb.bottom()) - std::max(ra.top(), rb.top());
+  if (ox <= 0 || oy <= 0 || (a.immovable && b.immovable)) return;
+  double wa = a.immovable ? 0 : b.immovable ? 1 : 0.5;
+  double wb = 1 - wa;
+  if (ox < oy) {
+    double dir = ra.x + ra.w / 2 < rb.x + rb.w / 2 ? -1 : 1;
+    a.x += dir * ox * wa;
+    b.x -= dir * ox * wb;
+  } else {
+    double dir = ra.y + ra.h / 2 < rb.y + rb.h / 2 ? -1 : 1;
+    a.y += dir * oy * wa;
+    b.y -= dir * oy * wb;
+  }
+}
+
+void WorldScene::separateStatic(Actor& a, const RectF& w) {
+  RectF r = a.body();
+  double ox = std::min(r.right(), w.right()) - std::max(r.left(), w.left());
+  double oy = std::min(r.bottom(), w.bottom()) - std::max(r.top(), w.top());
+  if (ox <= 0 || oy <= 0) return;
+  if (ox < oy) {
+    a.x += r.x + r.w / 2 < w.x + w.w / 2 ? -ox : ox;
+    a.vx = 0;
+  } else {
+    a.y += r.y + r.h / 2 < w.y + w.h / 2 ? -oy : oy;
+    a.vy = 0;
+  }
+}
+
+void WorldScene::physics() {
+  double dt = dtMs / 1000;
+  step(*player, dt);
+  if (player->bodyEnabled)
+    for (auto& c : chests_) separateStatic(*player, c.body());
+  if (player->bodyEnabled) separateStatic(*player, totemBody());
+  for (auto& m : monsters_) {
+    step(*m, dt);
+    if (m->active && !m->flying) separateStatic(*m, totemBody());
+  }
+  for (size_t i = 0; i < monsters_.size(); i++) {
+    Enemy& a = *monsters_[i];
+    if (a.flying || !a.bodyEnabled || !a.active) continue;
+    for (size_t j = i + 1; j < monsters_.size(); j++) {
+      Enemy& b = *monsters_[j];
+      if (b.flying || !b.bodyEnabled || !b.active) continue;
+      if (std::abs(a.x - b.x) > 120 || std::abs(a.y - b.y) > 120) continue;
+      separate(a, b);
+    }
+  }
+  for (auto& it : pickups_) step(*it, dt);
+
+  // overlaps: monster contact damage and pickup collection
+  if (player->bodyEnabled) {
+    RectF pb = player->body();
+    for (size_t i = 0; i < monsters_.size(); i++) {
+      auto m = monsters_[i];
+      if (m->active && m->bodyEnabled && pb.intersects(m->body())) contact(m.get());
+    }
+    for (size_t i = 0; i < pickups_.size(); i++) {
+      auto it = pickups_[i];
+      if (it->active && pb.intersects(it->body())) collect(*it);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ combat
+
+void WorldScene::meleeHit(const RectF& rect, double power, double knock) {
+  double x = player->x, y = player->y;
+  for (auto& m : targets())
+    if (rect.intersects(m.bounds())) damageEnemy(m, stats["atk"] * power, DamageSource::Melee, x, y, knock);
+  std::vector<std::pair<int, int>> tiles;
+  for (int ty = (int)std::floor(rect.top() / TS); ty <= (int)std::floor(rect.bottom() / TS); ty++)
+    for (int tx = (int)std::floor(rect.left() / TS); tx <= (int)std::floor(rect.right() / TS); tx++) tiles.push_back({tx, ty});
+  cutTiles(tiles);
+}
+
+void WorldScene::areaHit(double cx, double cy, double radius, double power, double knock) {
+  for (auto& m : targets()) {
+    RectF b = m.bounds();
+    double nx = clampd(cx, b.left(), b.right());
+    double ny = clampd(cy, b.top(), b.bottom());
+    if (dist(cx, cy, nx, ny) <= radius) damageEnemy(m, stats["atk"] * power, DamageSource::Melee, cx, cy, knock);
+  }
+  std::vector<std::pair<int, int>> tiles;
+  for (int ty = (int)std::floor((cy - radius) / TS); ty <= (int)std::floor((cy + radius) / TS); ty++)
+    for (int tx = (int)std::floor((cx - radius) / TS); tx <= (int)std::floor((cx + radius) / TS); tx++)
+      if (dist(cx, cy, tx * TS + TS / 2, ty * TS + TS / 2) <= radius) tiles.push_back({tx, ty});
+  cutTiles(tiles);
+}
+
+void WorldScene::cutTiles(const std::vector<std::pair<int, int>>& tiles) {
+  for (auto [tx, ty] : tiles) {
+    if (!world.inMap(tx, ty)) continue;
+    int to = cutResult(world.ids[ty][tx]);
+    if (to < 0) continue;
+    world.ids[ty][tx] = to;
+    miniDirty_ = true;
+    onCut(tx * TS + TS / 2, ty * TS + TS / 2);
+  }
+}
+
+/**
+ * Melee | Bolt are the hero's own attacks, so crits and damage passives
+ * apply. Thorns | Blossom are secondary damage: no crits, no chaining.
+ */
+void WorldScene::damageEnemy(Target m, double base, DamageSource source, double fromX, double fromY, double knock) {
+  if (m.enemy && m.enemy->dead) return;
+  if (m.wb && m.wb->dead) return;
+  const Stats& st = stats;
+  bool byHero = source == DamageSource::Melee || source == DamageSource::Bolt;
+  double def = m.enemy ? m.enemy->def.def : m.wb->def->def;
+  double dmg = base * (0.9 + rnd() * 0.2) - def * 0.5;
+  bool crit = false;
+  if (byHero) {
+    double hp = S().hero.hp;
+    if (st.has("berserker")) dmg *= 1 + 0.6 * (1 - hp / st["maxHp"]);
+    if (st.has("executioner") && m.enemy && m.enemy->hp < m.enemy->maxHp * 0.3) dmg *= 1.75;
+    crit = rnd() < st["critRate"];
+    if (crit) dmg *= st["critDmg"];
+  }
+  double vuln = m.enemy ? m.enemy->vulnerability(now) : 1;
+  dmg = std::max(1.0, std::round(dmg * vuln));
+  double top = m.enemy ? m.enemy->y - m.enemy->displayH() + (m.enemy->flying ? 10 : 0) : m.wb->y - m.wb->displayH();
+  bool killed = false;
+
+  if (m.wb) {
+    // Hidden bosses: the server owns their HP and may bounce the hit off the Bond Shield.
+    if (!byHero || !net_ || !net_->online()) return;
+    net_->hitWorldBoss(m.wb->id, dmg);
+    if (m.wb->shield) {
+      floatText(m.wb->x, top, "IMMUNE", rgb(0x9ff8ff), 24);
+      sfx::error();
+      return;
+    }
+  } else {
+    double hpBefore = std::max(0.0, m.enemy->hp);
+    killed = m.enemy->takeHit(*this, dmg, fromX, fromY, knock);
+    if (m.enemy->isBoss) A::updateBossHp(m.enemy->hp);
+    if (rush_.active && dynamic_cast<Shade*>(m.enemy)) rush_.damage += std::min(dmg, hpBefore);
+  }
+  if (byHero && now >= player->ultFxUntil) A::addUlt(2.5);
+
+  Color color = crit ? rgb(0xffe066) : byHero ? WHITE : rgb(0xff9ad5);
+  double mx = m.x(), my = m.y();
+  floatText(mx, top, crit ? fmtInt(dmg) + "!" : fmtInt(dmg), color, crit ? 32 : 24);
+  double h = m.enemy ? m.enemy->displayH() : m.wb->displayH();
+  burst(Burst::Spark, mx, my - h / 2, crit ? 10 : 5, 0xffffff);
+  if (crit) {
+    sfx::crit();
+    shake(80, 0.004);
+  } else {
+    sfx::hit();
+  }
+
+  if (byHero && st["lifesteal"] > 0) A::heal(std::max(1.0, std::round(dmg * st["lifesteal"])));
+  if (crit && st.has("fatalBlossom")) blossom(m, dmg);
+  if (killed && m.enemy) killEnemy(m.enemy);  // last: it removes the enemy
+}
+
+/** Fatal Blossom: a crit bursts outward, hitting nearby foes for half. */
+void WorldScene::blossom(Target origin, double dmg) {
+  double x = origin.x(), y = origin.y();
+  shockwave(x, y - 20, 110);
+  burst(Burst::Spark, x, y - 20, 16, 0xff7ac8);
+  for (auto& o : targets()) {
+    if (o.wb || o.enemy == origin.enemy) continue;
+    if (dist(o.x(), o.y(), x, y) > 110) continue;
+    damageEnemy(o, dmg * 0.5, DamageSource::Blossom, x, y, 140);
+  }
+}
+
+void WorldScene::killEnemy(Enemy* m) {
+  if (!m->active) return;
+  if (m->isBoss) return killBoss(static_cast<Boss*>(m));
+  auto* monster = static_cast<Monster*>(m);
+  if (now >= player->ultFxUntil) A::addUlt(6);
+  if (monster->zone == "rush") {
+    // EXP Rush: nothing drops; the kill goes into the rush meter instead.
+    sfx::kill();
+    burst(Burst::Puff, m->x, m->y - 30, 18, 0x2a2040);
+    burst(Burst::Spark, m->x, m->y - 40, 10, 0x8a4bff);
+    double before = S().rush ? S().rush->meter : 0;
+    rush_.kills++;
+    computeRushHud();
+    double gained = S().rush ? S().rush->meter - before : 0;
+    floatText(m->x, m->y - 90, "+" + fmtInt(gained) + " rush EXP", rgb(0xc8a8ff), 20);
+    if (stats["mpOnKill"] > 0) A::restoreMp(stats["mpOnKill"]);
+    A::recordKill("shadow");
+    m->active = false;
+    return;
+  }
+  sfx::kill();
+  uint32_t c = monster->type == "redslime" ? 0xff8a6a : monster->type == "slime" ? 0x9be36a : 0xd6d0e6;
+  burst(Burst::Puff, m->x, m->y - 20, 14, c);
+  double gained = A::gainExp(m->def.exp);
+  floatText(m->x, m->y - 56, "+" + fmtInt(gained) + " EXP", rgb(0xb4f06a), 20);
+  if (stats["mpOnKill"] > 0) A::restoreMp(stats["mpOnKill"]);
+  A::recordKill(monster->type);
+  if (monster->zone != "boss") dropLoot(m->def.drops, m->x, m->y - 16);
+  m->active = false;
+}
+
+void WorldScene::killBoss(Boss* b) {
+  bool flawless = bossDamageTaken_ == 0;
+  A::addUlt(25);
+  auto self = std::static_pointer_cast<Boss>(b->shared_from_this());
+  b->setVelocity(0, 0);
+  b->bodyEnabled = false;
+  for (auto& r : b->rings)
+    if (auto ring = r.lock()) ring->alive = false;
+  sfx::roar();
+  shake(900, 0.012);
+  for (int i = 0; i < 9; i++) {
+    timers.after(now, i * 110, [this, self, i] {
+      burst(Burst::Puff, self->x + between(-40, 40), self->y - between(10, 90), 12, i % 2 ? 0xffffff : 0xffc36a);
+      sfx::hit();
+    });
+  }
+  b->tweens.add(&b->alpha, 0, 1000, now, 200);
+  // Clear leftover minions and projectiles in the arena.
+  for (auto& m : monsters_) {
+    if (m->isBoss || !m->active) continue;
+    auto* mon = static_cast<Monster*>(m.get());
+    if (mon->zone == "boss") {
+      burst(Burst::Puff, m->x, m->y - 20, 8, 0xd6a8ff);
+      m->active = false;
+    }
+  }
+  shots_.clear();
+
+  bool firstKill = !A::bossDefeated(S(), b->id);
+  timers.after(now, 1150, [this, self, flawless, firstKill] {
+    Boss* b = self.get();
+    const MonsterDef& def = b->def;  // tier-scaled stats and rewards
+    double gained = A::gainExp(def.exp);
+    floatText(b->x, b->y - 100, "+" + fmtInt(gained) + " EXP", rgb(0xb4f06a), 34);
+    Drops gems;
+    gems.gemsMin = def.drops.gemsMin, gems.gemsMax = def.drops.gemsMax;
+    dropLoot(gems, b->x, b->y - 30);
+    for (int i = 0; i < def.drops.shards; i++) spawnPickup("shard", b->x, b->y - 30);
+    std::string gear = A::heroGear(def.drops.gear);
+    if (!gear.empty() && !A::isOwned(gear)) spawnPickup("item", b->x, b->y - 30, 1, gear);
+    setDoors(b->cfg, false);
+    A::defeatBoss(b->id, flawless);
+    b->active = false;
+    if (!firstKill) return;  // story unlocks below only happen once
+    for (const auto& sealed : BOSS_SITES) {
+      if (sealed.sealedUntil != b->id) continue;
+      setDoors(sealed, false);
+      sfx::gate();
+      A::toast("A distant seal shatters…", "info", "", "The Sanctum to the north is open.");
+    }
+    if (b->id == "wraith") timers.after(now, 2500, [] { A::openOverlay(Overlay::Victory); });
+  });
+}
+
+void WorldScene::updateBosses() {
+  Player& p = *player;
+  if (p.mode == "dead") return;
+  for (auto& b : bosses_) {
+    if (b->engaged || b->dead || !b->arena.contains(p.x, p.y - 12)) continue;
+    b->engage(*this);
+    bossDamageTaken_ = 0;
+    setDoors(b->cfg, true);
+    sfx::gate();
+  }
+}
+
+void WorldScene::contact(Enemy* m) {
+  if (m->dead || (m->isBoss && !static_cast<Boss*>(m)->engaged) || m->alpha < 0.5) return;
+  double atk = m->def.atk * (m->isBoss ? static_cast<Boss*>(m)->contactMul : 1);
+  double taken = player->hurt(*this, atk, m->x, m->y);
+  if (taken > 0 && stats["thorns"] > 0)
+    damageEnemy({m, nullptr}, atk * stats["thorns"], DamageSource::Thorns, player->x, player->y, 200);
+}
+
+void WorldScene::onPlayerDamaged(double dmg) {
+  if (std::any_of(bosses_.begin(), bosses_.end(), [](auto& b) { return b->engaged; })) bossDamageTaken_ += dmg;
+}
+
+// ------------------------------------------------------------------ co-op world bosses
+
+void WorldScene::onWorldBossEvent(const std::string& name, const json& msg) {
+  if (name == "state") {
+    std::set<std::string> alive;
+    if (msg.contains("list"))
+      for (auto& st : msg["list"]) {
+        alive.insert(st.value("id", ""));
+        upsertWorldBoss(st);
+      }
+    for (auto it = worldBosses_.begin(); it != worldBosses_.end();) {
+      if (!alive.count(it->first)) it = worldBosses_.erase(it);
+      else ++it;
+    }
+  } else if (name == "spawn") {
+    WorldBossView& b = upsertWorldBoss(msg);
+    burst(Burst::Spark, b.x, b.y - 60, 40, b.def->shotTint);
+    if (dist(b.x, b.y, player->x, player->y) < 1200) shake(700, 0.012);
+  } else if (name == "announce") {
+    A::toast(msg.value("text", ""), "level", "", msg.value("sub", ""));
+    sfx::roar();
+  } else if (name == "attack") {
+    worldBossAttack(msg);
+  } else if (name == "shield") {
+    auto it = worldBosses_.find(msg.value("id", ""));
+    if (it != worldBosses_.end()) {
+      auto& b = *it->second;
+      b.shield = false;
+      floatText(b.x, b.y - b.displayH() - 20, "BOND! SHIELD SHATTERED", rgb(0x9ff8ff), 30);
+      burst(Burst::Spark, b.x, b.y - 70, 30, 0x9ff8ff);
+      sfx::gate();
+    }
+  } else if (name == "immune") {
+    if (now >= nextImmuneHint_) {
+      nextImmuneHint_ = now + 6000;
+      A::toast("The Bond Shield holds", "info", "", "Strike together with another hero to shatter it.");
+    }
+  } else if (name == "reward") {
+    A::worldBossReward(msg.value("id", ""), msg.value("exp", 0), msg.value("gems", 0), msg.value("shards", 0), msg.value("team", 1));
+    burst(Burst::Spark, player->x, player->y - 40, 50, 0xffe08a);
+  } else if (name == "defeated") {
+    std::string id = msg.value("id", "");
+    auto it = worldBosses_.find(id);
+    if (it != worldBosses_.end()) {
+      auto b = it->second;
+      for (int i = 0; i < 12; i++) {
+        timers.after(now, i * 90, [this, b, i] {
+          burst(Burst::Puff, b->x + between(-70, 70), b->y - between(10, 130), 14, i % 2 ? 0xffffff : 0xff6a6a);
+        });
+      }
+      b->tweens.add(&b->alpha, 0, 1200, now).done = [b] { b->dead = true; };
+      fading_.push_back(b);
+      worldBosses_.erase(it);
+    }
+    updateWorldBossBar();  // the loop may be paused by a level-up pick
+    std::string team;
+    if (msg.contains("team"))
+      for (auto& n : msg["team"]) team += (team.empty() ? "" : ", ") + n.get<std::string>();
+    const WorldBossDef* def = worldBossDef(id);
+    A::toast(std::string(def ? def->name : "The beast") + " has fallen", "info", "", "Heroes: " + team);
+  } else if (name == "despawn") {
+    worldBosses_.erase(msg.value("id", ""));
+    updateWorldBossBar();
+    A::toast(msg.value("text", ""));
+  } else if (name == "altar") {
+    altar_ = AltarStatus{msg.value("count", 0), msg.value("needed", 2), msg.value("progress", 0.0), msg.value("sleeping", false), now};
+  }
+}
+
+WorldBossView& WorldScene::upsertWorldBoss(const json& st) {
+  std::string id = st.value("id", "");
+  auto it = worldBosses_.find(id);
+  if (it == worldBosses_.end()) {
+    auto b = std::make_shared<WorldBossView>();
+    b->id = id;
+    b->def = worldBossDef(id);
+    if (!b->def) b->def = &WORLD_BOSSES[0];
+    b->x = b->tx = st.value("x", 0.0);
+    b->y = b->ty = st.value("y", 0.0);
+    it = worldBosses_.emplace(id, b).first;
+  }
+  auto& b = *it->second;
+  b.tx = st.value("x", b.tx);
+  b.ty = st.value("y", b.ty);
+  b.hp = st.value("hp", 0.0);
+  b.maxHp = st.value("maxHp", 1.0);
+  b.shield = st.value("shield", true);
+  return b;
+}
+
+/** Draws a boss attack and resolves it against this client's hero only. */
+void WorldScene::worldBossAttack(const json& msg) {
+  Player& p = *player;
+  auto it = worldBosses_.find(msg.value("id", ""));
+  if (it == worldBosses_.end() || dist(it->second->x, it->second->y, p.x, p.y) > 1400) return;
+  double atk = msg.value("atk", 0.0);
+  if (msg.value("kind", "") == "nova") {
+    int count = msg.value("count", 16);
+    for (int i = 0; i < count; i++) {
+      double angle = msg.value("offset", 0.0) + (i * kPI * 2) / count;
+      ShotOpts o{"orb", msg.value("speed", 230.0), atk};
+      o.tint = msg.value("tint", 0xffffffu);
+      o.scale = 1.4;
+      fireEnemyShot(msg.value("x", 0.0), msg.value("y", 0.0), angle, o);
+    }
+    return;
+  }
+  double delay = msg.value("delay", 900.0);
+  if (!msg.contains("spots")) return;
+  for (auto& spot : msg["spots"]) {
+    double sx = spot.value("x", 0.0), sy = spot.value("y", 0.0), r = spot.value("r", 100.0);
+    auto ring = telegraph(sx, sy, r, delay);
+    ring->tweens.clear();
+    ring->tweens.add(&ring->fillAlpha, 0.4, delay, now);
+    ring->strokeAlpha = 0.9;
+    timers.after(now, delay, [this, ring, sx, sy, r, atk] {
+      ring->alive = false;
+      shockwave(sx, sy, r);
+      burst(Burst::Puff, sx, sy, 16, 0x9d9585);
+      sfx::stomp();
+      if (dist(sx, sy, player->x, player->y) <= r + 8) player->hurt(*this, atk, sx, sy);
+    });
+  }
+}
+
+void WorldScene::updateWorldBossBar() {
+  WorldBossView* near = nullptr;
+  double best = WORLD_BOSS_BAR_RANGE;
+  for (auto& [id, b] : worldBosses_) {
+    double d = dist(b->x, b->y, player->x, player->y);
+    if (d < best) best = d, near = b.get();
+  }
+  if (!near) return A::setWorldBossBar(std::nullopt);
+  A::setWorldBossBar(WorldBossBar{near->id, near->def->name, near->def->title, near->hp, near->maxHp, near->shield});
+}
+
+// ------------------------------------------------------------------ projectiles
+
+void WorldScene::fireEnemyShot(double x, double y, double angle, const ShotOpts& o) {
+  Projectile s;
+  s.tex = o.texture;
+  s.x = x, s.y = y;
+  s.vx = std::cos(angle) * o.speed;
+  s.vy = std::sin(angle) * o.speed;
+  s.atk = o.atk;
+  s.tint = o.tint;
+  s.color = o.tint.value_or(0xffffff);
+  s.spin = o.spin;
+  s.scale = o.scale;
+  s.expiresAt = now + 4000;
+  shots_.push_back(s);
+}
+
+/** power: damage as a multiple of Attack (x Magic). */
+void WorldScene::firePlayerBolt(double x, double y, double dirX, double dirY, double power) {
+  double base = std::atan2(dirY, dirX);
+  // Twin Bolt splits every cast into a three-way fan.
+  if (stats.has("twinBolt")) {
+    for (double off : {0.0, -0.26, 0.26}) spawnBolt(x, y, base + off, power);
+  } else {
+    spawnBolt(x, y, base, power);
+  }
+}
+
+void WorldScene::spawnBolt(double x, double y, double angle, double power) {
+  Projectile b;
+  b.tex = "orb";
+  b.x = x, b.y = y;
+  b.vx = std::cos(angle) * 540;
+  b.vy = std::sin(angle) * 540;
+  b.power = power;
+  b.tint = 0x9ac4ff;
+  b.scale = 1.3;
+  b.trail = true;
+  b.expiresAt = now + 850;
+  bolts_.push_back(b);
+}
+
+void WorldScene::updateProjectiles() {
+  double dt = dtMs / 1000;
+  Player& p = *player;
+  RectF hurtbox{p.x - 14, p.y - 70, 28, 66};
+  // Projectiles fly at chest height, so test the tile just below them.
+  auto solidAt = [&](double x, double y) {
+    int t = tileAt((int)std::floor(x / TS), (int)std::floor(y / TS));
+    return t < 0 || (isSolidTile(t) && !isWaterId(t) && t != T::lava);
+  };
+
+  std::vector<Projectile> keep;
+  for (auto& s : shots_) {
+    s.advance(dt);
+    if (now > s.expiresAt || solidAt(s.x, s.y + 10)) {
+      burst(Burst::Puff, s.x, s.y, 5, 0xcfcfcf);
+      continue;
+    }
+    if (hurtbox.contains(s.x, s.y) && !p.isInvulnerable(now)) {
+      p.hurt(*this, s.atk, s.x - s.vx, s.y - s.vy);
+      burst(Burst::Spark, s.x, s.y, 6, s.color);
+      continue;
+    }
+    keep.push_back(s);
+  }
+  shots_.swap(keep);
+
+  keep.clear();
+  static const uint32_t TRAIL[] = {0x9ac4ff, 0x7a5cff, 0xffffff};
+  for (size_t i = 0; i < bolts_.size(); i++) {
+    Projectile b = bolts_[i];
+    b.advance(dt);
+    // trail: one puff every ~16 ms
+    for (double t = 0; t < dtMs; t += 16) particles_.trail(b.x, b.y, TRAIL[between(0, 2)]);
+    std::optional<Target> hit;
+    for (auto& m : targets())
+      if (m.bounds().contains(b.x, b.y)) {
+        hit = m;
+        break;
+      }
+    if (hit) damageEnemy(*hit, stats["atk"] * b.power * stats["magic"], DamageSource::Bolt, b.x - b.vx, b.y - b.vy, 180);
+    if (hit || now > b.expiresAt || solidAt(b.x, b.y + 20)) {
+      burst(Burst::Spark, b.x, b.y, 10, 0x9ac4ff);
+      continue;
+    }
+    keep.push_back(b);
+  }
+  bolts_.swap(keep);
+}
+
+// ------------------------------------------------------------------ loot
+
+void WorldScene::dropLoot(const Drops& d, double x, double y, bool) {
+  if (d.gemsMax > 0)
+    for (int v : splitGems(between(d.gemsMin, d.gemsMax))) spawnPickup("gem", x, y, v);
+  double boost = 1 + stats["dropBoost"];
+  for (auto [kind, chance] : {std::pair<const char*, double>{"heart", d.heart}, {"potion", d.potion}, {"ether", d.ether},
+                              {"shard", d.shard}, {"stamina", d.stamina}})
+    if (chance > 0 && rnd() < chance * boost) spawnPickup(kind, x, y);
+}
+
+std::shared_ptr<Pickup> WorldScene::spawnPickup(const std::string& kind, double x, double y, int value, const std::string& itemId) {
+  auto it = std::make_shared<Pickup>();
+  it->kind = kind;
+  it->value = value;
+  it->itemId = itemId;
+  it->x = x, it->y = y;
+  if (kind == "item") {
+    const Item* def = item(itemId);
+    it->t = &assets::tex(def ? def->icon : "");
+    it->scale = 44.0 / std::max(1, it->t->height);
+  } else {
+    it->t = &assets::sprite(kind == "gem" ? gemTexture(value) : kind);
+  }
+  double w = it->t->width * it->scale, h = it->t->height * it->scale;
+  it->bodyDX = -w / 2, it->bodyDY = -h / 2, it->bodyW = w, it->bodyH = h;
+  it->spawnedAt = now;
+  it->expiresAt = kind == "item" ? INFINITY : now + 25000;
+  double a = rnd() * kPI * 2;
+  double sp = 90 + rnd() * 130;
+  it->setVelocity(std::cos(a) * sp, std::sin(a) * sp);
+  it->dragX = it->dragY = 420;
+  pickups_.push_back(it);
+  return it;
+}
+
+void WorldScene::updatePickups() {
+  Player& p = *player;
+  double magnet = stats["magnet"];
+  for (auto& it : pickups_) {
+    if (!it->active) continue;
+    if (now > it->expiresAt) {
+      it->active = false;
+      continue;
+    }
+    if (it->expiresAt - now < 5000) it->alpha = (int)std::floor(now / 120) % 2 ? 0.3 : 1;
+    if (now - it->spawnedAt > 400 && p.mode != "dead" && dist(it->x, it->y, p.x, p.y - 20) < magnet) {
+      double a = angleTo(it->x, it->y, p.x, p.y - 20);
+      it->setVelocity(std::cos(a) * 380, std::sin(a) * 380);
+    }
+  }
+}
+
+void WorldScene::collect(Pickup& it) {
+  if (!it.active || now - it.spawnedAt < 400 || player->mode == "dead") return;
+  double x = it.x, y = it.y;
+  if (it.kind == "gem") {
+    int value = (int)std::lround(it.value * (1 + stats["gemBoost"]));
+    A::addCurrency("gems", value);
+    sfx::gem();
+    floatText(x, y - 10, "+" + std::to_string(value), rgb(gemColor(it.value)), 20);
+  } else if (it.kind == "heart") {
+    A::heal(std::ceil(stats["maxHp"] * 0.12));
+    sfx::heart();
+    floatText(x, y - 10, "+HP", rgb(0xff8a9a), 20);
+  } else if (it.kind == "shard") {
+    A::addCurrency("shards", 1);
+    sfx::coin();
+    floatText(x, y - 10, "+1 shard", rgb(0xd6a8ff), 20);
+  } else if (it.kind == "potion" || it.kind == "ether" || it.kind == "stamina") {
+    A::addConsumable(it.kind);
+    sfx::coin();
+    uint32_t c = it.kind == "potion" ? 0xff8a9a : it.kind == "ether" ? 0x8ab8ff : 0x9be36a;
+    floatText(x, y - 10, "+" + consumable(it.kind).name, rgb(c), 20);
+  } else if (it.kind == "item") {
+    if (!it.itemId.empty()) A::grantItem(it.itemId);
+    sfx::chest();
+  }
+  it.active = false;
+}
+
+void WorldScene::onCut(double x, double y) {
+  sfx::cut();
+  A::recordCut();
+  burst(Burst::Leaf, x, y, 10, 0x7cc65a);
+  double r = rnd();
+  if (r < 0.14) spawnPickup("gem", x, y, rnd() < 0.15 ? 5 : 1);
+  else if (r < 0.2) spawnPickup("heart", x, y);
+}
+
+// ------------------------------------------------------------------ interaction
+
+std::string WorldScene::findInteractable(Chest** chest) {
+  const Player& p = *player;
+  double px = p.x, py = p.y - 12;
+  for (auto& c : chests_) {
+    if (!c.opened && dist(px, py, c.x, c.y) < 64) {
+      if (chest) *chest = &c;
+      return "chest";
+    }
+  }
+  if (dist(px, py, world.shrineX * TS + TS / 2, world.shrineY * TS + TS / 2) < 70) return "shrine";
+  if (dist(px, py, totemX_, totemY_ - 12) < 100) return "rush";
+  for (const auto& cfg : BOSS_SITES) {
+    if (cfg.sealedUntil.empty() || A::bossDefeated(S(), cfg.sealedUntil)) continue;
+    auto [dx, dy] = cfg.doors[0];
+    if (dist(px, py, dx * TS + TS, dy * TS + TS) < 110) return "seal";
+  }
+  int tx = (int)std::floor(px / TS), ty = (int)std::floor(py / TS);
+  if (tx >= ALTAR[0] && tx <= ALTAR[2] && ty >= ALTAR[1] && ty <= ALTAR[3]) return "altar";
+  const WorldBossDef& ec = *worldBossDef("eclipse");
+  if (!worldBosses_.count("eclipse") && std::hypot(tx - ec.siteX, ty - ec.siteY) < 4) return "eclipse";
+  return "";
+}
+
+std::string WorldScene::altarPrompt() {
+  if (worldBosses_.count("bound")) return "The Colossus is awake. Fight together!";
+  if (!net_ || !net_->online()) return "The Altar of Binding needs two heroes. Play online with a friend to wake what sleeps below.";
+  if (!altar_ || now - altar_->at > 600) return "Altar of Binding · waiting for another hero…";
+  if (altar_->sleeping) return "The chains are still settling. The Colossus will stir again later.";
+  if (altar_->count < altar_->needed)
+    return "Altar of Binding · " + std::to_string(altar_->count) + "/" + std::to_string(altar_->needed) +
+           " heroes. Call an ally to stand with you.";
+  return "The chains tremble… " + std::to_string((int)std::lround(altar_->progress * 100)) + "%";
+}
+
+void WorldScene::updatePrompt() {
+  if (player->mode == "dead") return A::setPrompt("");
+  std::string t = findInteractable(nullptr);
+  if (t == "altar") return A::setPrompt(altarPrompt());
+  if (t == "chest") return A::setPrompt("E · Open the chest");
+  if (t == "rush")
+    return A::setPrompt(rush_.active ? "The shadows are upon you. Hold out!" : "E · Begin the EXP Rush  (fight your own shadows for 2 min)");
+  if (t == "shrine") return A::setPrompt("E · Pray at the shrine  (heal · save · shop)");
+  if (t == "seal") return A::setPrompt("A violet seal bars the way. Defeat the Warden of the Ruins to the east.");
+  if (t == "eclipse") return A::setPrompt("Scorched glass in the sand… something vast fell here. It returns under a Blood Moon.");
+  A::setPrompt("");
+}
+
+void WorldScene::interact() {
+  if (player->mode == "dead") return;
+  Chest* c = nullptr;
+  std::string t = findInteractable(&c);
+  if (t == "chest" && c) {
+    c->opened = true;
+    A::openChest(c->cfg.id, c->cfg.loot);
+    burst(Burst::Spark, c->x, c->y - 10, 18, 0xffe08a);
+    const Loot& loot = c->cfg.loot;
+    std::string gear = !loot.item.empty() ? loot.item : A::heroGear(loot.gear);
+    const Texture2D& icon = !gear.empty() ? assets::tex(item(gear)->icon)
+                                          : assets::sprite(loot.shards ? "shard" : loot.potion ? "potion" : "gem_blue");
+    auto img = addImage(icon, c->x, c->y - 20);
+    img->depth = FX_DEPTH;
+    img->scale = (!gear.empty() ? 44.0 : 30.0) / std::max(1, icon.height);
+    img->tweens.add(&img->y, c->y - 70, 600, now).curve = ease::backOut;
+    img->tweens.add(&img->alpha, 0, 400, now, 1400).done = [img] { img->alive = false; };
+  } else if (t == "rush") {
+    if (!rush_.active) A::openOverlay(Overlay::Rush);
+  } else if (t == "shrine") {
+    A::prayAtShrine();
+    burst(Burst::Spark, player->x, player->y - 40, 20, 0x9fe8ff);
+  }
+}
+
+void WorldScene::respawnTick() {
+  returnBosses();
+  std::map<std::string, int> counts;
+  for (auto& m : monsters_) {
+    if (m->isBoss || m->dead || !m->active) continue;
+    auto* mon = static_cast<Monster*>(m.get());
+    counts[mon->zone + ":" + mon->type]++;
+  }
+  const Player& p = *player;
+  for (const auto& zone : SPAWN_ZONES) {
+    for (const auto& [type, quota] : zone.monsters) {
+      if (counts[std::string(zone.id) + ":" + type] >= quota) continue;
+      for (int i = 0; i < 20; i++) {
+        int tx, ty;
+        randomTileIn(zone.rect, rnd, tx, ty);
+        double x = tx * TS + TS / 2, y = ty * TS + TS - 6;
+        if (!world.walkable(tx, ty) || solidTile(tx, ty)) continue;
+        if (rush_arena::FENCE.contains(tx, ty)) continue;  // the arena belongs to the shadows
+        if (dist(x, y, p.x, p.y) < 560) continue;
+        spawnMonster(type, x, y, zone.id);
+        return;  // one per tick keeps the world from refilling instantly
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ EXP Rush
+
+void WorldScene::setRushGate(bool closed) {
+  for (int x = rush_arena::GATE_X0; x <= rush_arena::GATE_X1; x++) world.ids[rush_arena::GATE_Y][x] = closed ? RUSH_GATE : (int)T::grass;
+  miniDirty_ = true;
+}
+
+void WorldScene::startRush(const std::string& tierId) {
+  if (rush_.active || player->mode == "dead") return;
+  const RushTier& tier = rushTier(tierId);
+  const Stats st = A::getStats();
+  const double m = tier.statMult;
+
+  // Shadows copy the hero as they are right now, scaled by the tier.
+  MonsterDef d = MONSTERS.at("shadow");
+  d.hp = std::max(1.0, std::round(st["maxHp"] * m));
+  d.atk = std::max(1.0, st["atk"] * m * SHADOW_CONTACT);  // contact damage
+  d.def = st["def"] * m;
+  d.speed = std::max(70.0, st["speed"] * m);
+
+  rush_ = RushRun{};
+  rush_.active = true;
+  rush_.tier = tier.id;
+  rush_.shade = d;
+  rush_.shadeHp = d.hp;
+  rush_.base = A::rushBaseExp(S().hero.level);
+  rush_.endsAt = now + RUSH_DURATION_MS;
+  rush_.nextSpawn = now + 900;
+
+  // Anything that wandered in leaves; the gate seals behind the hero.
+  const RectF inside{rush_arena::INSIDE.x0 * TS, rush_arena::INSIDE.y0 * TS, (rush_arena::INSIDE.x1 - rush_arena::INSIDE.x0 + 1) * TS,
+                     (rush_arena::INSIDE.y1 - rush_arena::INSIDE.y0 + 1) * TS};
+  for (auto& mon : monsters_) {
+    if (mon->isBoss || !mon->active || !inside.contains(mon->x, mon->y - 4)) continue;
+    burst(Burst::Puff, mon->x, mon->y - 20, 8, 0xd6d0e6);
+    mon->active = false;
+  }
+  RectF pb = player->body();
+  if (!(inside.contains(pb.left(), pb.top()) && inside.contains(pb.right(), pb.bottom()))) {
+    player->x = totemX_ - TS * 1.5;
+    player->y = totemY_ + TS * 0.5;
+  }
+  setRushGate(true);
+  shots_.clear();
+  computeRushHud();
+  A::toast("EXP Rush · " + tier.label, "level", "", "Last 2:00 against your shadows. Slays and damage fill the meter.");
+  sfx::gate();
+  sfx::roar();
+  shake(400, 0.008);
+  burst(Burst::Spark, totemX_, totemY_ - 50, 30, 0x8a4bff);
+}
+
+void WorldScene::computeRushHud() {
+  if (!rush_.active) return;
+  const RushTier& tier = rushTier(rush_.tier);
+  RushHud h;
+  h.tier = rush_.tier;
+  h.msLeft = std::max(0.0, rush_.endsAt - now);
+  h.kills = rush_.kills;
+  h.damage = rush_.damage;
+  double perKill = rush_.base * tier.expMult;
+  h.killExp = rush_.kills * perKill;
+  h.damageExp = rush_.damage / rush_.shadeHp * perKill * RUSH_DAMAGE_SHARE;
+  h.slayMult = 1 + std::min(rush_.kills, RUSH_SLAY_BONUS_CAP) * RUSH_SLAY_BONUS;
+  h.meter = std::round((h.killExp + h.damageExp) * h.slayMult);
+  S().rush = h;
+}
+
+void WorldScene::spawnShade() {
+  const auto& in = rush_arena::INSIDE;
+  int tx = 0, ty = 0;
+  double x = 0, y = 0;
+  for (int i = 0; i < 24; i++) {
+    randomTileIn(in, rnd, tx, ty);
+    x = tx * TS + TS / 2, y = ty * TS + TS - 6;
+    if (solidTile(tx, ty) || dist(x, y, totemX_, totemY_) < 60) continue;
+    if (dist(x, y, player->x, player->y) >= 220) break;
+  }
+  auto shade = std::make_shared<Shade>(*this, x, y, *player->ch, rush_.shade, rush_.tier == "hard");
+  shade->alpha = 0;
+  shade->tweens.add(&shade->alpha, 1, 400, now);
+  burst(Burst::Puff, x, y - 30, 14, 0x2a2040);
+  monsters_.push_back(shade);
+}
+
+void WorldScene::updateRush() {
+  if (!rush_.active) return;
+  int alive = 0;
+  for (auto& m : monsters_)
+    if (m->active && !m->dead && dynamic_cast<Shade*>(m.get())) alive++;
+  if (alive < rushTier(rush_.tier).maxAlive && now >= rush_.nextSpawn) {
+    spawnShade();
+    rush_.nextSpawn = now + 650;
+  }
+  computeRushHud();
+  if (now >= rush_.endsAt) endRush(true);
+}
+
+void WorldScene::endRush(bool cleared) {
+  if (!rush_.active) return;
+  computeRushHud();
+  RushHud run = *S().rush;
+  rush_.active = false;
+  for (auto& m : monsters_) {
+    if (!m->active || !dynamic_cast<Shade*>(m.get())) continue;
+    burst(Burst::Puff, m->x, m->y - 30, 12, 0x2a2040);
+    m->active = false;
+  }
+  shots_.clear();
+  setRushGate(false);
+  if (cleared) {
+    burst(Burst::Spark, player->x, player->y - 40, 40, 0xffe08a);
+    floatText(player->x, player->y - 110, "RUSH CLEARED!", rgb(0xffe08a), 34);
+  } else {
+    // No death penalty: the totem pulls the hero out, fully healed.
+    Stats st = A::getStats();
+    A::heal(st["maxHp"]);
+    A::restoreMp(st["maxMp"]);
+    Player& p = *player;
+    p.mode = "idle";
+    p.endPose();
+    p.tweens.clear();
+    p.alpha = 1;
+    p.tint.reset();
+    p.bodyEnabled = true;
+    p.setVelocity(0, 0);
+    p.invulnUntil = now + 2500;
+    p.x = (rush_arena::GATE_X1) * TS;
+    p.y = (rush_arena::GATE_Y - 1) * TS + TS - 6;
+    burst(Burst::Spark, p.x, p.y - 40, 24, 0x9fe8ff);
+  }
+  A::finishRush(run, cleared);
+}
+
+void WorldScene::rushFallen() {
+  if (!rush_.active) return;
+  sfx::death();
+  shake(300, 0.01);
+  endRush(false);
+}
+
+// ------------------------------------------------------------------ Recall
+
+std::string WorldScene::recallBlocked() const {
+  if (rush_.active) return "The rush totem's seal holds you here";
+  for (auto& b : bosses_)
+    if (b->engaged && !b->dead) return "The arena's doors hold you here";
+  return "";
+}
+
+void WorldScene::finishRecall() {
+  Player& p = *player;
+  burst(Burst::Spark, p.x, p.y - 40, 24, 0x9fe8ff);
+  p.x = world.startX * TS;
+  p.y = world.startY * TS;
+  p.setVelocity(0, 0);
+  p.readyRecall = now + RECALL_COOLDOWN_MS;
+  A::setCooldown("recall", A::now() + RECALL_COOLDOWN_MS, RECALL_COOLDOWN_MS);
+  camX_ = clampd(p.x - VIEW_W / 2.0, 0, world.width * TS - VIEW_W);
+  camY_ = clampd(p.y - 38 - VIEW_H / 2.0, 0, world.height * TS - VIEW_H);
+  flash(300, Color{170, 235, 255, 255});
+  burst(Burst::Spark, p.x, p.y - 40, 30, 0x9fe8ff);
+  sfx::shrine();
+  A::setRegion(regionAt((int)std::floor(p.x / TS), (int)std::floor((p.y - 10) / TS)));
+}
+
+// ------------------------------------------------------------------ minimap
+
+void WorldScene::initMinimap() {
+  // One pixel per tile, coloured with the average of that tile's art.
+  Image tiles = LoadImage((assets::root() + "/assets/generated/tiles.png").c_str());
+  int count = (tiles.width / TILE_SIZE) * (tiles.height / TILE_SIZE);
+  tileColors_.assign((size_t)std::max(count, RUSH_GATE + 1), DARKGRAY);
+  if (tiles.data) {
+    ImageFormat(&tiles, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    Color* px = (Color*)tiles.data;
+    for (int id = 0; id < count; id++) {
+      int ox = id % TILESET_COLUMNS * TILE_SIZE, oy = id / TILESET_COLUMNS * TILE_SIZE;
+      long r = 0, g = 0, b = 0, n = 0;
+      for (int y = 0; y < TILE_SIZE; y += 3)
+        for (int x = 0; x < TILE_SIZE; x += 3) {
+          Color c = px[(oy + y) * tiles.width + ox + x];
+          if (c.a < 128) continue;
+          r += c.r, g += c.g, b += c.b, n++;
+        }
+      if (n) tileColors_[(size_t)id] = Color{(unsigned char)(r / n), (unsigned char)(g / n), (unsigned char)(b / n), 255};
+    }
+    UnloadImage(tiles);
+  }
+  miniPixels_.assign((size_t)(world.width * world.height), BLACK);
+  Image img = GenImageColor(world.width, world.height, BLACK);
+  miniTex_ = LoadTextureFromImage(img);
+  UnloadImage(img);
+  SetTextureFilter(miniTex_, TEXTURE_FILTER_POINT);
+  miniDirty_ = true;
+  updateMinimap();
+}
+
+void WorldScene::updateMinimap() {
+  if (!miniDirty_ || now < nextMini_ || !miniTex_.id) return;
+  miniDirty_ = false;
+  nextMini_ = now + 250;
+  for (int y = 0; y < world.height; y++)
+    for (int x = 0; x < world.width; x++) {
+      int id = world.ids[y][x];
+      miniPixels_[(size_t)(y * world.width + x)] = id >= 0 && id < (int)tileColors_.size() ? tileColors_[(size_t)id] : BLACK;
+    }
+  UpdateTexture(miniTex_, miniPixels_.data());
+}
+
+void WorldScene::drawMinimap(Rectangle r, bool big) const {
+  float k = std::min(r.width / world.width, r.height / world.height);  // UI px per tile
+  float w = world.width * k, h = world.height * k;
+  float ox = r.x + (r.width - w) / 2, oy = r.y + (r.height - h) / 2;
+  DrawRectangleRec({ox - 2, oy - 2, w + 4, h + 4}, Color{10, 12, 16, 235});
+  DrawTexturePro(miniTex_, {0, 0, (float)world.width, (float)world.height}, {ox, oy, w, h}, {0, 0}, 0, WHITE);
+  DrawRectangleLinesEx({ox - 2, oy - 2, w + 4, h + 4}, 2, Color{88, 98, 122, 255});
+  auto P = [&](double wx, double wy) { return Vector2{(float)(ox + wx / TS * k), (float)(oy + wy / TS * k)}; };
+  float dot = std::max(2.f, k * 0.9f);
+  float t = (float)GetTime();
+
+  if (big) {
+    // Region names, larger areas first; a name that would overlap one already drawn is skipped.
+    std::vector<const Region*> order;
+    for (const auto& rg : REGIONS) order.push_back(&rg);
+    auto area = [](const Region* r) { return (r->rect.x1 - r->rect.x0 + 1) * (r->rect.y1 - r->rect.y0 + 1); };
+    std::stable_sort(order.begin(), order.end(), [&](auto* a, auto* b) { return area(a) > area(b); });
+    std::vector<Rectangle> used;
+    float size = std::max(14.f, k * 2.2f);
+    for (const Region* rg : order) {
+      Vector2 c = P((rg->rect.x0 + rg->rect.x1 + 1) / 2.0 * TS, (rg->rect.y0 + rg->rect.y1 + 1) / 2.0 * TS);
+      TextStyle st{FontKind::Body, size, Color{255, 255, 255, 215}, Align::Center, 1.5f};
+      float tw = measureText(rg->name, st).x;
+      Rectangle box{c.x - tw / 2 - 4, c.y - 10, tw + 8, size + 4};
+      if (std::any_of(used.begin(), used.end(), [&](const Rectangle& u) { return CheckCollisionRecs(u, box); })) continue;
+      used.push_back(box);
+      drawText(rg->name, c.x, c.y - 8, st);
+    }
+  }
+  // landmarks
+  Vector2 sh = P(world.shrineX * TS + TS / 2, world.shrineY * TS + TS / 2);
+  DrawPoly(sh, 4, dot * 1.4f, 45, Color{159, 232, 255, 255});
+  Vector2 to = P(totemX_, totemY_ - 20);
+  DrawPoly(to, 4, dot * 1.3f, 0, rush_.active ? Color{255, 90, 120, 255} : Color{176, 120, 255, 255});
+  for (const auto& c : chests_)
+    if (!c.opened) DrawRectangleV({P(c.x, c.y).x - dot * 0.7f, P(c.x, c.y).y - dot * 0.7f}, {dot * 1.4f, dot * 1.4f}, Color{255, 208, 90, 255});
+  for (const auto& b : bosses_)
+    if (b->active && !b->dead) {
+      Vector2 c = P(b->x, b->y - 20);
+      DrawCircleV(c, dot * 1.3f, Color{20, 0, 0, 255});
+      DrawCircleV(c, dot, b->engaged ? Color{255, 80, 80, 255} : Color{214, 60, 74, 255});
+    }
+  for (const auto& [id, b] : worldBosses_) {
+    Vector2 c = P(b->x, b->y);
+    DrawCircleV(c, dot * (2.2f + 0.4f * std::sin(t * 5)), Color{255, 59, 74, 200});
+  }
+  if (net_)
+    for (const auto& [id, g] : net_->ghosts) DrawCircleV(P(g.x, g.y), dot, Color{127, 176, 255, 255});
+  // the hero: an arrow pointing where they face
+  const Dir& d = dirOf(player->facing);
+  Vector2 c = P(player->x, player->y - 10);
+  float a = (float)d.angle, s = dot * 2.2f;
+  Vector2 tip{c.x + std::cos(a) * s, c.y + std::sin(a) * s};
+  Vector2 l{c.x + std::cos(a + 2.5f) * s * 0.8f, c.y + std::sin(a + 2.5f) * s * 0.8f};
+  Vector2 rr{c.x + std::cos(a - 2.5f) * s * 0.8f, c.y + std::sin(a - 2.5f) * s * 0.8f};
+  DrawCircleV(c, s * 0.9f, Color{0, 0, 0, 140});
+  DrawTriangle(tip, rr, l, WHITE);
+  DrawTriangle(tip, l, rr, WHITE);
+}
+
+// ------------------------------------------------------------------ fx
+
+void WorldScene::floatText(double x, double y, const std::string& text, Color color, float size) {
+  texts_.push_back({text, x, y, y, 1, color, size, now});
+}
+
+void WorldScene::shockwave(double x, double y, double radius) {
+  auto ring = std::make_shared<FxRing>();
+  ring->x = x, ring->y = y, ring->radius = 10, ring->depth = 3;
+  ring->stroke = rgb(0xffe0a0);
+  ring->strokeWidth = 5;
+  ring->tweens.add(&ring->scale, radius / 10, 380, now).curve = ease::cubicOut;
+  ring->tweens.add(&ring->alpha, 0, 380, now).done = [ring] { ring->alive = false; };
+  rings_.push_back(ring);
+}
+
+std::shared_ptr<FxRing> WorldScene::telegraph(double x, double y, double radius, double windupMs) {
+  auto ring = std::make_shared<FxRing>();
+  ring->x = x, ring->y = y, ring->radius = radius, ring->depth = 2;
+  ring->fill = rgb(0xff3b3b);
+  ring->fillAlpha = 0.12;
+  ring->stroke = rgb(0xff5a5a);
+  ring->strokeWidth = 3;
+  ring->strokeAlpha = 0.8;
+  ring->tweens.add(&ring->fillAlpha, 0.38, windupMs, now);
+  rings_.push_back(ring);
+  return ring;
+}
+
+std::shared_ptr<FxImage> WorldScene::addImage(const Texture2D& t, double x, double y) {
+  auto img = std::make_shared<FxImage>();
+  img->tex = &t;
+  img->frameW = t.width;
+  img->frameH = t.height;
+  img->x = x, img->y = y;
+  images_.push_back(img);
+  return img;
+}
+
+void WorldScene::shake(double ms, double intensity) {
+  // Like Phaser: a shake that is already running is not interrupted.
+  if (now < shakeUntil_) return;
+  shakeUntil_ = now + ms;
+  shakeDur_ = ms;
+  shakeIntensity_ = intensity;
+}
+
+void WorldScene::flash(double ms, Color c) {
+  flashUntil_ = GetTime() * 1000 + ms;  // real time: a paused scene must not stay faded
+  flashDur_ = ms;
+  flashColor_ = c;
+}
+
+void WorldScene::levelUpFx() {
+  Player& p = *player;
+  burst(Burst::Spark, p.x, p.y - 40, 40, 0xffe08a);
+  floatText(p.x, p.y - 96, "LEVEL UP!", rgb(0xffe08a), 38);
+  flash(260, Color{255, 236, 170, 255});
+}
+
+void WorldScene::updateCamera() {
+  double W = world.width * TS, H = world.height * TS;
+  double tx = clampd(player->x - VIEW_W / 2.0, 0, W - VIEW_W);
+  double ty = clampd(player->y - 38 - VIEW_H / 2.0, 0, H - VIEW_H);
+  double k = 1 - std::pow(1 - 0.14, dtMs / (1000.0 / 60));
+  camX_ += (tx - camX_) * k;
+  camY_ += (ty - camY_) * k;
+  if (now < shakeUntil_) {
+    shakeOffset_ = {(float)((rnd() * 2 - 1) * shakeIntensity_ * VIEW_W), (float)((rnd() * 2 - 1) * shakeIntensity_ * VIEW_H)};
+  } else {
+    shakeOffset_ = {0, 0};
+  }
+}
+
+// ------------------------------------------------------------------ drawing
+
+void WorldScene::draw() {
+  ClearBackground(rgb(0x0b0d12));
+  Camera2D cam{};
+  cam.target = {(float)std::round(camX_ + shakeOffset_.x), (float)std::round(camY_ + shakeOffset_.y)};
+  cam.zoom = 1;
+  BeginMode2D(cam);
+
+  // terrain
+  const Texture2D& tiles = assets::tex("assets/generated/tiles.png");
+  int x0 = std::max(0, (int)std::floor(cam.target.x / TS)), x1 = std::min(world.width - 1, (int)((cam.target.x + VIEW_W) / TS));
+  int y0 = std::max(0, (int)std::floor(cam.target.y / TS)), y1 = std::min(world.height - 1, (int)((cam.target.y + VIEW_H) / TS));
+  for (int ty = y0; ty <= y1; ty++) {
+    for (int tx = x0; tx <= x1; tx++) {
+      int id = world.ids[ty][tx];
+      Rectangle src{(float)(id % TILESET_COLUMNS * TILE_SIZE), (float)(id / TILESET_COLUMNS * TILE_SIZE), (float)TILE_SIZE, (float)TILE_SIZE};
+      DrawTextureRec(tiles, src, {(float)(tx * TS), (float)(ty * TS)}, WHITE);
+    }
+  }
+
+  // everything else, sorted by depth (y for things standing on the ground)
+  struct Item { double depth; int seq; std::function<void()> fn; };
+  std::vector<Item> items;
+  int seq = 0;
+  auto add = [&](double depth, std::function<void()> fn) { items.push_back({depth, seq++, std::move(fn)}); };
+  double viewL = cam.target.x - 200, viewR = cam.target.x + VIEW_W + 200, viewT = cam.target.y - 200, viewB = cam.target.y + VIEW_H + 300;
+  auto visible = [&](double x, double y) { return x > viewL && x < viewR && y > viewT && y < viewB; };
+
+  Player& p = *player;
+  add(1, [&p] {
+    const Texture2D& t = assets::sprite("shadow");
+    drawFrame(t, 0, t.width, t.height, (float)p.x, (float)(p.y - 2), 0.5f, 0.5f, 0.9f, 0.9f, 0, WHITE);
+  });
+  add(p.y, [&p] { p.draw(true, false); });
+  add(p.y + 0.5, [&p] { p.draw(false, true); });
+
+  for (auto& r : rings_) {
+    auto ring = r;
+    add(ring->depth, [ring] {
+      float rad = (float)(ring->radius * ring->scale);
+      if (ring->fillAlpha > 0) DrawCircleV({(float)ring->x, (float)ring->y}, rad, withAlpha(ring->fill, (float)(ring->fillAlpha * ring->alpha)));
+      if (ring->strokeWidth > 0)
+        DrawRing({(float)ring->x, (float)ring->y}, rad - (float)ring->strokeWidth / 2, rad + (float)ring->strokeWidth / 2, 0, 360, 64,
+                 withAlpha(ring->stroke, (float)(ring->strokeAlpha * ring->alpha)));
+    });
+  }
+  {
+    double n = now;
+    bool active = rush_.active;
+    double tx = totemX_, ty = totemY_;
+    add(1, [tx, ty] {
+      const Texture2D& t = assets::sprite("shadow");
+      drawFrame(t, 0, t.width, t.height, (float)tx, (float)(ty - 2), 0.5f, 0.5f, 1.2f, 1.2f, 0, WHITE);
+    });
+    add(ty, [tx, ty, n, active] {
+      int fr = active ? 1 : (int)std::floor(n / 600) % 2;
+      drawFrame(assets::sprite("totem"), fr, 48, 72, (float)tx, (float)ty, 0.5f, 1, 1, 1, 0, WHITE);
+      if (active) {
+        float r = 30 + 4 * (float)std::sin(n / 150);
+        DrawRing({(float)tx, (float)(ty - 36)}, r - 1.5f, r + 1.5f, 0, 360, 40, Color{176, 120, 255, 140});
+      }
+    });
+  }
+  if (p.charging || p.mode == "channel") {
+    add(2, [&p, this] {
+      if (p.charging) {
+        float lv = (float)p.chargeLevel;
+        Color c = p.chargeFull ? Color{255, 224, 138, 255} : Color{255, 255, 255, 255};
+        float r = 22 + 18 * lv + (p.chargeFull ? 2 * (float)std::sin(now / 60) : 0);
+        DrawRing({(float)p.x, (float)(p.y - 4)}, r - 2, r + 1, 0, 360 * lv, 48, withAlpha(c, 0.85f));
+      } else {
+        float k = (float)clampd(1 - (p.modeUntil - now) / RECALL_CHANNEL_MS, 0, 1);
+        DrawRing({(float)p.x, (float)(p.y - 4)}, 30, 34, 0, 360 * k, 48, Color{159, 232, 255, 220});
+      }
+    });
+  }
+  for (auto& c : chests_) {
+    if (!visible(c.x, c.y)) continue;
+    Chest* cp = &c;
+    add(c.y - TS / 2 + TS - 4, [cp] { cp->draw(); });
+  }
+  for (auto& m : monsters_) {
+    if (!m->active || (!visible(m->x, m->y) && !m->isBoss)) continue;
+    Enemy* e = m.get();
+    add(1, [e] {
+      Color c = withAlpha(WHITE, (float)e->alpha);
+      const Texture2D& t = assets::sprite("shadow");
+      drawFrame(t, 0, t.width, t.height, (float)e->x, (float)(e->y + e->hover - 2), 0.5f, 0.5f, (float)e->shadowSX, (float)e->shadowSY, 0, c);
+    });
+    double n = now;
+    add(e->y + e->hover, [e, n] { e->draw(n); });
+  }
+  for (auto& it : pickups_) {
+    if (!visible(it->x, it->y)) continue;
+    Pickup* pk = it.get();
+    add(pk->y, [pk] { pk->draw(); });
+  }
+  auto drawWorldBoss = [&](WorldBossView* b) {
+    double n = now;
+    add(1, [b] {
+      const Texture2D& t = assets::sprite("shadow");
+      drawFrame(t, 0, t.width, t.height, (float)b->x, (float)(b->y - 4), 0.5f, 0.5f, 6, 3, 0, withAlpha(WHITE, (float)b->alpha));
+    });
+    add(b->y, [b, n] { b->draw(n); });
+    if (b->shield && !b->dead)
+      add(b->y + 1, [b, n] {
+        float r = 85 * (float)(1 + std::sin(n / 200) * 0.03);
+        Vector2 c{(float)b->x, (float)(b->y - 70)};
+        DrawCircleV(c, r, withAlpha(rgb(0x6ff5ff), 0.08f));
+        DrawRing(c, r - 1.5f, r + 1.5f, 0, 360, 64, withAlpha(rgb(0x9ff8ff), 0.7f));
+      });
+    add(b->y + 2, [b] {
+      TextStyle st{FontKind::Body, 20, withAlpha(rgb(0xffd0d4), (float)b->alpha), Align::Center, 2};
+      drawText(b->def->name, (float)b->x, (float)(b->y - 144 - 6 - 20), st);
+    });
+  };
+  for (auto& [id, b] : worldBosses_) drawWorldBoss(b.get());
+  for (auto& b : fading_) drawWorldBoss(b.get());
+
+  if (net_) {
+    for (auto& [id, g] : net_->ghosts) {
+      Ghost* gp = &g;
+      const Character& gc = character(g.characterId);
+      add(g.y, [gp, &gc] {
+        int fr = gc.sprite.rows.count(gp->dir) ? gc.sprite.rows.at(gp->dir) : 0;
+        if (gp->moving) fr += (int)std::floor(gp->animClock * 10 / 1000) % gc.sprite.framesPerDir;
+        drawFrame(assets::tex(gc.sprite.url), fr, gc.sprite.frameWidth, gc.sprite.frameHeight, (float)gp->x, (float)gp->y, 0.5f, 1,
+                  (float)gc.sprite.scale, (float)gc.sprite.scale, 0, withAlpha(WHITE, gp->dead ? 0.35f : 0.8f));
+      });
+      add(100001, [gp, &gc] {
+        TextStyle st{FontKind::Body, 18, rgb(0xcfe3ff), Align::Center, 1.5f};
+        drawText(gp->name + " · Lv." + std::to_string(gp->level), (float)gp->x,
+                 (float)(gp->y - gc.sprite.frameHeight * gc.sprite.scale - 2 - 18), st);
+      });
+    }
+  }
+
+  for (auto& i : images_) {
+    FxImage* img = i.get();
+    add(img->depth, [img] {
+      float sy = (float)(img->scaleY > 0 ? img->scaleY : img->scale);
+      drawFrame(*img->tex, img->frame, img->frameW, img->frameH, (float)img->x, (float)img->y, (float)img->ox, (float)img->oy,
+                (float)img->scale, sy, (float)img->rotation, withAlpha(img->tint, (float)img->alpha), img->flipX);
+    });
+  }
+  add(FX_DEPTH, [this] {
+    for (auto& s : shots_) s.draw();
+    for (auto& b : bolts_) b.draw();
+  });
+  add(FX_DEPTH + 5, [this] { particles_.draw(); });
+  add(FX_DEPTH + 10, [this] {
+    for (auto& t : texts_) {
+      TextStyle st{FontKind::Body, t.size, withAlpha(t.color, (float)t.alpha), Align::Center, 2, 0, withAlpha(BLACK, (float)t.alpha)};
+      drawText(t.text, (float)t.x, (float)(t.y - t.size / 2), st);
+    }
+  });
+
+  std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.depth < b.depth; });
+  for (auto& it : items) it.fn();
+  EndMode2D();
+
+  double real = GetTime() * 1000;
+  if (real < flashUntil_) {
+    float a = (float)((flashUntil_ - real) / flashDur_);
+    DrawRectangle(0, 0, VIEW_W, VIEW_H, withAlpha(flashColor_, a));
+  }
+}
+
+}  // namespace hc
