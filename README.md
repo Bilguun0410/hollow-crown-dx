@@ -159,9 +159,10 @@ src/game/
   assets.*        textures, fonts, text drawing
 assets/         the web game's art (public/assets), plus fonts
 tools/gen_dx_assets.py  draws the DX-only art (stamina potion, fence tiles, totem, skill icons)
+tools/build_shadowblade.py  rebuilds Shadowblade's walk/run/idle/attack/die sheets from the source art
 ```
 
-The art is unchanged from the web version, plus a few pieces drawn by `tools/gen_dx_assets.py` (needs Pillow). To regenerate tiles or sprites, or slice a new character sheet, use the Node tools in the original `hollow-crown` repo (`bun run assets`, `tools/slice-character.js`) and copy the results into `assets/`.
+The art is unchanged from the web version, plus a few pieces drawn by `tools/gen_dx_assets.py` (needs Pillow). Shadowblade's in-game sprites (`assets/characters/shadowblade/`) are built by `tools/build_shadowblade.py` from `assets/sprites/character.png` and `assets/anims/`: it resamples them to their on-screen size, outlines them and adds the run and idle clips. Edit the sources, then rerun it. To regenerate tiles or sprites, or slice a new character sheet, use the Node tools in the original `hollow-crown` repo (`bun run assets`, `tools/slice-character.js`) and copy the results into `assets/`.
 
 ### Differences from the web version
 

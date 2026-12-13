@@ -15,7 +15,7 @@ using StatBlock = std::vector<std::pair<std::string, double>>;  // ordered, like
 
 struct SlashSkill { const char* key; int cooldown; double reach, halfWidth, power, knock; };
 struct SpecialSkill {
-  std::string type, name, key, icon;  // type: "bolt" | "whirlwind"
+  std::string type, name, key, icon;  // type: bolt | whirlwind | bash | fireball | mend
   int cooldown, mpCost;
   double power, radius;
 };
@@ -24,13 +24,33 @@ struct SprintSkill { double mult, drain, regen; int regenDelay; };
 /** Hold J: release a fully charged strike. radius > 0 makes it a ground slam around the hero. */
 struct ChargedSkill { std::string name; int chargeMs; double power, reachMul, widthMul, radius, knock; };
 /** U: spends a full ultimate gauge (filled by landing hits and kills). */
-struct UltimateSkill { std::string name, desc, icon; int cooldown; double power; };
+struct UltimateSkill {
+  std::string name, desc, icon;
+  int cooldown;
+  double power;
+  std::string type = "";  // storm | frenzy | aegis | meteor | sanctuary (empty: from the special)
+};
 
 /** H: channel, then return to the shrine. Shared by every hero. */
 constexpr int RECALL_CHANNEL_MS = 1200;
 constexpr int RECALL_COOLDOWN_MS = 45000;
 
 struct Pose { std::string url; double originX, originY; };
+
+/**
+ * An optional looping clip on its own sheet: one row of framesPerDir frames per
+ * facing, drawn at the hero's sprite scale and anchored at the feet (bottom
+ * centre), so frames may be wider or taller than the walk sheet's.
+ */
+struct SheetAnim {
+  std::string url;  // empty: the hero has no such clip
+  int frameWidth = 0, frameHeight = 0;
+  int framesPerDir = 1;
+  double fps = 10;
+  std::map<std::string, int> rows;  // facing -> first frame
+  bool loop = true;                  // false: holds the last frame
+  bool has() const { return !url.empty(); }
+};
 
 struct Character {
   std::string id, className, defaultName, description;
@@ -41,8 +61,12 @@ struct Character {
     int framesPerDir;
     std::map<std::string, int> rows;  // facing -> first frame
     struct { double width, height, offsetX, offsetY; } body;  // feet hitbox, unscaled frame px
-  } sprite;
+  } sprite;  // the walk sheet; also gives the scale and feet hitbox for every clip
+  SheetAnim run;   // plays while sprinting (falls back to the walk sheet, sped up)
+  SheetAnim idle;  // plays while standing still (falls back to the walk sheet's first frame)
   Pose attack, die;
+  // Optional full clips (the built hero): used instead of the single poses when set.
+  SheetAnim attackAnim, skillAnim, hurtAnim, dieAnim;
   struct { std::string avatar, portrait, fullbody, weapon; } art;
   std::map<std::string, std::string> emotes;
   std::vector<std::string> traits;
@@ -53,6 +77,11 @@ struct Character {
   SprintSkill sprint;
   ChargedSkill charged;
   UltimateSkill ult;
+  // Phase 3 job kits
+  bool rangedBasic = false;      // J casts a bolt (Magic Attack) instead of a melee swing
+  uint32_t boltTint = 0x9ac4ff;  // colour of this kit's bolts
+  std::string gearOwner;         // whose old gear set it uses (empty: its own id)
+  std::string skillLine;         // one line for the title screen
 };
 
 extern const std::vector<Character> CHARACTERS;
@@ -114,11 +143,19 @@ struct MonsterDef {
   std::string name, title, texture, ai;
   bool flying = false;
   double hp, atk, def, speed, aggro = 0, exp;
+  int level = 1;       // drives its Defense check against the hero (K = 100 + 10 x level)
+  double poise = 100;  // Poise bar: full -> Break (stunned 3 s, +30% damage taken)
+  // Elements (phase 4): its attacks' element; comma lists of elements it is weak to (x1.3) / resists (x0.7)
+  std::string element = "physical", weak, resist;
   bool hasRanged = false;
   Ranged ranged{};
   Drops drops;
   std::string shotTexture;
   int64_t shotTint = -1;
+  // phase 7: role (brute | skirmisher | caster | summoner | healer | disruptor | minion | boss) and Elite affixes
+  std::string role;
+  bool elite = false;
+  std::vector<std::string> affixes;
 };
 
 extern const std::map<std::string, MonsterDef> MONSTERS;

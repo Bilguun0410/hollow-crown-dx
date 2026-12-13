@@ -1,5 +1,7 @@
 #include "common/server_core.hpp"
 
+#include "common/coop_rules.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <random>
@@ -40,8 +42,9 @@ void Server::run() {
 // ------------------------------------------------------------------ plumbing
 
 json Server::playerView(const Player& p) const {
-  return {{"id", p.id}, {"x", p.x}, {"y", p.y}, {"dir", p.dir}, {"moving", p.moving}, {"dead", p.dead},
-          {"name", p.name}, {"level", p.level}, {"characterId", p.characterId}, {"active", p.active}};
+  return {{"id", p.id},       {"x", p.x},         {"y", p.y},         {"dir", p.dir},     {"moving", p.moving},
+          {"dead", p.dead},   {"name", p.name},   {"level", p.level}, {"characterId", p.characterId},
+          {"active", p.active}, {"hp", p.hp},     {"maxHp", p.maxHp}, {"party", p.party}, {"cls", p.cls}};
 }
 
 void Server::broadcast(const json& msg, const Player* except) {
@@ -105,8 +108,17 @@ void Server::poll(int timeoutMs) {
   for (auto& [id, p] : players_) p->conn.flush();
 }
 
+Server::Player* Server::byId(const std::string& id) {
+  auto it = players_.find(id);
+  return it == players_.end() ? nullptr : it->second.get();
+}
+
 void Server::onDisconnect(const std::string& id) {
   if (log_) log_("player disconnected: " + id);
+  if (Player* p = byId(id)) {
+    if (p->trade) closeTrade(p->trade, "The other player left");
+    leaveParty(*p);
+  }
   players_.erase(id);
   for (auto& [bid, b] : alive_) b.hits.erase(id);
   broadcast({{"t", "playerLeft"}, {"id", id}});
@@ -128,12 +140,33 @@ void Server::onMessage(Player& p, const json& msg) {
     p.name = msg.value("name", std::string("Wanderer")).substr(0, 14);
     p.level = std::clamp(msg.value("level", 1), 1, 999);
     p.characterId = msg.value("characterId", std::string()).substr(0, 32);
+    p.uid = msg.value("uid", p.uid).substr(0, 40);
+    p.cls = msg.value("cls", std::string()).substr(0, 12);
+    if (msg.contains("hp") && msg["hp"].is_number()) p.hp = std::max(0.0, msg["hp"].get<double>());
+    if (msg.contains("maxHp") && msg["maxHp"].is_number()) p.maxHp = std::max(0.0, msg["maxHp"].get<double>());
     p.active = true;
     json view = playerView(p);
     view["t"] = wasActive ? "playerMoved" : "playerJoined";
     broadcast(view, &p);
   } else if (t == "wb:hit") {
     hit(p, msg);
+  } else if (t == "wb:taunt" || t == "wb:heal") {
+    // Taunt: the boss focuses you for 4 s. Healing adds threat on every boss you're fighting.
+    int64_t now = net::nowMs();
+    for (auto& [id, b] : alive_) {
+      if (std::hypot(p.x - b.x, p.y - b.y) > b.def->leash + 400) continue;
+      if (t == "wb:taunt") {
+        b.tauntBy = p.id, b.tauntUntil = now + coop::TAUNT_MS;
+        b.threat[p.id] += 500;
+      } else {
+        double amount = msg.value("amount", 0.0);
+        if (std::isfinite(amount) && amount > 0) b.threat[p.id] += std::min(amount, 20000.0) * coop::HEAL_THREAT;
+      }
+    }
+  } else if (t.rfind("party:", 0) == 0) {
+    partyMsg(p, t, msg);
+  } else if (t.rfind("trade:", 0) == 0) {
+    tradeMsg(p, t, msg);
   } else if (t == "wb:debugSummon" && dev_) {
     auto* def = worldBossDef(msg.value("id", ""));
     if (def && !alive_.count(def->id)) spawn(*def);
@@ -211,13 +244,32 @@ void Server::step(Boss& b, int64_t now) {
     return;
   }
 
+  // Threat table: a live taunt wins; otherwise the top threat, with 10% stickiness for the current target;
+  // nobody with threat yet: the nearest hero.
   Player* target = nullptr;
-  double best = INFINITY;
+  Player* current = nullptr;
+  Player* nearest = nullptr;
+  double nearD = INFINITY, top = 0;
   for (Player* p : nearby) {
     double d = std::hypot(p->x - b.x, p->y - b.y);
-    if (d < best) best = d, target = p;
+    if (d < nearD) nearD = d, nearest = p;
+    if (p->id == b.targetId) current = p;
   }
+  for (Player* p : nearby) {
+    if (now < b.tauntUntil && p->id == b.tauntBy) { target = p; break; }
+    double th = b.threat.count(p->id) ? b.threat[p->id] : 0;
+    if (th > top) top = th, target = p;
+  }
+  if (target && current && target != current && !(now < b.tauntUntil && target->id == b.tauntBy)) {
+    double cur = b.threat.count(current->id) ? b.threat[current->id] : 0;
+    if (top < cur * coop::THREAT_STICKY) target = current;
+  }
+  if (!target) target = nearest;
+  if (target && target->id != b.targetId && log_)
+    log_("threat: " + std::string(def.id) + " targets " + target->name + " (" + target->cls + ", threat " +
+         std::to_string((long)(b.threat.count(target->id) ? b.threat[target->id] : 0)) + ")");
   b.targetId = target ? target->id : "";
+  double best = target ? std::hypot(target->x - b.x, target->y - b.y) : INFINITY;
 
   bool enraged = b.hp < b.maxHp * 0.5;
   double dt = R::tickMs / 1000.0;
@@ -300,6 +352,9 @@ void Server::hit(Player& p, const json& msg) {
   int amount = std::min((int)std::lround(dmg), R::maxHitDamage);
   b.hp -= amount;
   b.damage[p.id] += amount;
+  double mul = msg.value("threat", 1.0);
+  if (!std::isfinite(mul)) mul = 1;
+  b.threat[p.id] += amount * std::clamp(mul, 0.5, coop::TANK_THREAT);
   if (b.hp <= 0) defeat(b, now);
 }
 
@@ -309,15 +364,27 @@ void Server::defeat(Boss& b, int64_t now) {
   cooldownUntil_[id] = now + R::cooldownMs;
   std::vector<std::string> team;
   json names = json::array();
+  std::string summary;
   for (auto& [sid, dmg] : b.damage) {
     auto it = players_.find(sid);
     if (it == players_.end()) continue;
     team.push_back(sid);
     names.push_back(it->second->name);
+    summary += " " + it->second->name + "=" + std::to_string(dmg) + "dmg/" + std::to_string((long)b.threat[sid]) + "threat";
   }
+  // Personal loot: every hero rolls their own. Each drop can go to a party member who was there
+  // (same party, in the team) for 2 hours.
   for (auto& sid : team) {
-    sendTo(sid, {{"t", "wb:reward"}, {"id", id}, {"exp", def.exp}, {"gems", def.gems}, {"shards", def.shards}, {"team", team.size()}});
+    Player* me = byId(sid);
+    json shareWith = json::array();
+    for (auto& other : team) {
+      Player* o = byId(other);
+      if (o && o != me && me->party && o->party == me->party && !o->uid.empty()) shareWith.push_back(o->uid);
+    }
+    sendTo(sid, {{"t", "wb:reward"}, {"id", id}, {"exp", def.exp}, {"gems", def.gems}, {"shards", def.shards},
+                 {"team", team.size()}, {"shareWith", shareWith}});
   }
+  if (log_) log_("world boss " + id + " damage/threat:" + summary);
   broadcast({{"t", "wb:defeated"}, {"id", id}, {"x", b.x}, {"y", b.y}, {"team", names}});
   if (log_) log_("world boss defeated: " + id);
   alive_.erase(id);
@@ -335,6 +402,170 @@ void Server::tick(int64_t now) {
     json list = json::array();
     for (auto& [id, b] : alive_) list.push_back(bossView(b, now));
     broadcast({{"t", "wb:state"}, {"list", list}});
+  }
+}
+
+// ------------------------------------------------------------------ parties (phase 9)
+
+void Server::sendParty(int partyId) {
+  auto it = parties_.find(partyId);
+  if (it == parties_.end()) return;
+  json members = json::array();
+  for (auto& id : it->second.members)
+    if (Player* m = byId(id)) members.push_back(playerView(*m));
+  for (auto& id : it->second.members) sendTo(id, {{"t", "party:update"}, {"party", partyId}, {"leader", it->second.leader}, {"members", members}});
+}
+
+void Server::leaveParty(Player& p) {
+  if (!p.party) return;
+  int pid = p.party;
+  p.party = 0;
+  p.conn.send({{"t", "party:update"}, {"party", 0}, {"members", json::array()}});
+  auto it = parties_.find(pid);
+  if (it == parties_.end()) return;
+  auto& m = it->second.members;
+  m.erase(std::remove(m.begin(), m.end(), p.id), m.end());
+  if (m.size() <= 1) {  // a party of one is no party
+    for (auto& id : m)
+      if (Player* o = byId(id)) {
+        o->party = 0;
+        o->conn.send({{"t", "party:update"}, {"party", 0}, {"members", json::array()}});
+      }
+    parties_.erase(it);
+    return;
+  }
+  if (it->second.leader == p.id) it->second.leader = m.front();
+  sendParty(pid);
+}
+
+void Server::partyMsg(Player& p, const std::string& t, const json& msg) {
+  Player* other = byId(msg.value("to", msg.value("from", std::string())));
+  if (t == "party:invite" && other && other != &p) {
+    if (p.party && parties_[p.party].members.size() >= (size_t)coop::PARTY_MAX) return p.conn.send({{"t", "notice"}, {"text", "Your party is full (4)"}});
+    if (other->party && other->party == p.party) return;
+    other->invitedBy.insert(p.id);
+    other->conn.send({{"t", "party:invited"}, {"from", p.id}, {"name", p.name}});
+    p.conn.send({{"t", "notice"}, {"text", "Invited " + other->name + " to your party"}});
+  } else if (t == "party:accept" && other && p.invitedBy.count(other->id)) {
+    p.invitedBy.erase(other->id);
+    if (p.party) leaveParty(p);
+    if (!other->party) {
+      int id = nextParty_++;
+      parties_[id] = {id, other->id, {other->id}};
+      other->party = id;
+    }
+    Party& party = parties_[other->party];
+    if (party.members.size() >= (size_t)coop::PARTY_MAX) return p.conn.send({{"t", "notice"}, {"text", "That party is full (4)"}});
+    party.members.push_back(p.id);
+    p.party = party.id;
+    if (log_) log_("party " + std::to_string(party.id) + ": " + p.name + " joined (" + std::to_string(party.members.size()) + ")");
+    sendParty(party.id);
+  } else if (t == "party:decline" && other) {
+    p.invitedBy.erase(other->id);
+    other->conn.send({{"t", "notice"}, {"text", p.name + " declined"}});
+  } else if (t == "party:leave") {
+    leaveParty(p);
+  }
+}
+
+// ------------------------------------------------------------------ trades (phase 9)
+
+void Server::sendTrade(const Trade& tr, int64_t now) {
+  int64_t lockedFor = std::max<int64_t>(0, tr.lastChange + coop::TRADE_LOCK_MS - now);
+  auto side = [](const TradeSide& s) { return json{{"id", s.id}, {"items", s.items}, {"gold", s.gold}, {"confirmed", s.confirmed}}; };
+  for (const TradeSide* me : {&tr.a, &tr.b}) {
+    const TradeSide& them = me == &tr.a ? tr.b : tr.a;
+    sendTo(me->id, {{"t", "trade:state"}, {"trade", tr.id}, {"mine", side(*me)}, {"theirs", side(them)}, {"lockedMs", lockedFor}});
+  }
+}
+
+void Server::closeTrade(int tradeId, const std::string& reason) {
+  auto it = trades_.find(tradeId);
+  if (it == trades_.end()) return;
+  for (auto* s : {&it->second.a, &it->second.b})
+    if (Player* p = byId(s->id)) {
+      p->trade = 0;
+      p->conn.send({{"t", "trade:closed"}, {"reason", reason}});
+    }
+  trades_.erase(it);
+}
+
+void Server::tradeMsg(Player& p, const std::string& t, const json& msg) {
+  int64_t now = net::nowMs();
+  Player* other = byId(msg.value("to", msg.value("from", std::string())));
+  auto refuse = [&](const std::string& why) { p.conn.send({{"t", "trade:refused"}, {"reason", why}}); };
+  if (t == "trade:request" && other && other != &p) {
+    if (p.level < coop::TRADE_MIN_LEVEL) return refuse("Trading unlocks at level 20");
+    if (other->level < coop::TRADE_MIN_LEVEL) return refuse(other->name + " is below level 20");
+    if (p.trade || other->trade) return refuse("Already trading");
+    other->tradeAskedBy.insert(p.id);
+    other->conn.send({{"t", "trade:requested"}, {"from", p.id}, {"name", p.name}});
+  } else if (t == "trade:accept" && other && p.tradeAskedBy.count(other->id)) {
+    p.tradeAskedBy.erase(other->id);
+    if (p.trade || other->trade) return refuse("Already trading");
+    if (p.level < coop::TRADE_MIN_LEVEL || other->level < coop::TRADE_MIN_LEVEL) return refuse("Trading unlocks at level 20");
+    Trade tr;
+    tr.id = nextTrade_++;
+    tr.a.id = other->id, tr.b.id = p.id;
+    tr.lastChange = now;
+    trades_[tr.id] = tr;
+    p.trade = other->trade = tr.id;
+    for (Player* x : {&p, other}) x->conn.send({{"t", "trade:open"}, {"trade", tr.id}, {"with", x == &p ? other->id : p.id},
+                                                {"name", x == &p ? other->name : p.name}, {"withUid", x == &p ? other->uid : p.uid},
+                                                {"withLevel", x == &p ? other->level : p.level}});
+    sendTrade(trades_[tr.id], now);
+  } else if (t == "trade:decline" && other) {
+    p.tradeAskedBy.erase(other->id);
+    other->conn.send({{"t", "trade:closed"}, {"reason", p.name + " declined"}});
+  } else if (t == "trade:offer" || t == "trade:confirm" || t == "trade:cancel") {
+    auto it = trades_.find(p.trade);
+    if (it == trades_.end()) return;
+    Trade& tr = it->second;
+    TradeSide& me = tr.a.id == p.id ? tr.a : tr.b;
+    TradeSide& them = tr.a.id == p.id ? tr.b : tr.a;
+    Player* partner = byId(them.id);
+    if (!partner) return closeTrade(tr.id, "The other player left");
+    if (t == "trade:cancel") return closeTrade(tr.id, p.name + " cancelled");
+    if (t == "trade:offer") {
+      json items = msg.value("items", json::array());
+      if (!items.is_array() || items.size() > (size_t)coop::TRADE_MAX_ITEMS) return refuse("Too many items");
+      for (auto& it2 : items) {
+        if (!it2.is_object()) return refuse("Bad item");
+        std::string why = coop::tradeBlock(it2, partner->level, partner->uid, now);
+        if (!why.empty()) return refuse(why);
+      }
+      int gold = std::max(0, msg.value("gold", 0));
+      me.items = items, me.gold = gold;
+      me.confirmed = them.confirmed = false;  // any change clears both confirmations...
+      tr.lastChange = now;                    // ...and locks the window for 3 s
+      return sendTrade(tr, now);
+    }
+    // confirm
+    if (now < tr.lastChange + coop::TRADE_LOCK_MS) {
+      refuse("The window is locked for 3 s after a change");
+      return sendTrade(tr, now);
+    }
+    me.confirmed = true;
+    if (!them.confirmed) return sendTrade(tr, now);
+    // both confirmed: each side gets the other's offer
+    for (TradeSide* s : {&tr.a, &tr.b}) {
+      TradeSide& o = s == &tr.a ? tr.b : tr.a;
+      sendTo(s->id, {{"t", "trade:done"}, {"gave", s->items}, {"gaveGold", s->gold}, {"got", o.items}, {"gotGold", o.gold}});
+    }
+    if (log_) {  // trades are logged on the server
+      auto list = [](const json& items) {
+        std::string out;
+        for (auto& i : items) out += " " + i.value("base", std::string("?")) + "(r" + std::to_string(i.value("rarity", 0)) + ")";
+        return out;
+      };
+      Player* pa = byId(tr.a.id);
+      Player* pb = byId(tr.b.id);
+      log_("trade " + std::to_string(tr.id) + ": " + (pa ? pa->name : "?") + " gave" + list(tr.a.items) + " +" + std::to_string(tr.a.gold) +
+           "g; " + (pb ? pb->name : "?") + " gave" + list(tr.b.items) + " +" + std::to_string(tr.b.gold) + "g");
+    }
+    for (auto* s : {&tr.a, &tr.b})
+      if (Player* x = byId(s->id)) x->trade = 0;
+    trades_.erase(it);
   }
 }
 

@@ -49,6 +49,10 @@ endif()
 
 # ---- dedicated server
 add_executable(hollow-crown-server src/server/main.cpp)
+
+# ---- co-op rules self-test (phase 9): coop-test prints PASS/FAIL per trading/party rule
+add_executable(coop-test src/server/coop_test.cpp)
+target_link_libraries(coop-test PRIVATE hc_common)
 target_link_libraries(hollow-crown-server PRIVATE hc_common)
 
 # ---- game
@@ -70,6 +74,15 @@ if(HC_BUILD_GAME)
     src/game/main.cpp
     src/game/data.cpp
     src/game/state.cpp
+    src/game/build.cpp
+    src/game/look.cpp
+    src/game/elements.cpp
+    src/game/items.cpp
+    src/game/economy.cpp
+    src/game/progression.cpp
+    src/game/endgame.cpp
+    src/game/enemies.cpp
+    src/game/econ_sim.cpp
     src/game/assets.cpp
     src/game/sfx.cpp
     src/game/fx.cpp

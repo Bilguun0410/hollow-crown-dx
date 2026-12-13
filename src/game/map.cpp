@@ -25,16 +25,17 @@ const std::vector<Region> REGIONS = {
 };
 
 const std::vector<SpawnZone> SPAWN_ZONES = {
+    // level bands per zone: enemies.cpp zoneBand()
     {"meadow", {21, 27, 44, 44}, {{"slime", 6}}},
-    {"woods", {2, 2, 20, 27}, {{"bat", 5}, {"slime", 2}}},
-    {"lake", {2, 28, 20, 44}, {{"slime", 3}}},
-    {"grove", {21, 16, 44, 26}, {{"skeleton", 3}, {"bat", 3}}},
-    {"ruins", {43, 17, 61, 27}, {{"skeleton", 4}}},
-    {"east", {45, 28, 61, 53}, {{"redslime", 5}, {"slime", 2}}},
+    {"woods", {2, 2, 20, 27}, {{"bat", 5}, {"slime", 2}, {"cutthroat", 1}}},
+    {"lake", {2, 28, 20, 44}, {{"slime", 3}, {"acolyte", 1}}},
+    {"grove", {21, 16, 44, 26}, {{"skeleton", 3}, {"bat", 2}, {"brute", 1}, {"mender", 1}}},
+    {"ruins", {43, 17, 61, 27}, {{"skeleton", 3}, {"brute", 1}, {"lantern", 1}, {"acolyte", 1}}},
+    {"east", {45, 28, 61, 53}, {{"redslime", 4}, {"slime", 2}, {"cutthroat", 1}}},
     {"south", {2, 45, 44, 53}, {{"slime", 4}, {"redslime", 2}}},
-    {"wastes", {66, 2, 102, 41}, {{"scorpion", 5}, {"imp", 4}}},
-    {"frost", {2, 58, 61, 86}, {{"wolf", 5}, {"wisp", 4}}},
-    {"crater", {66, 46, 102, 86}, {{"skeleton", 3}, {"imp", 2}, {"wisp", 2}}},
+    {"wastes", {66, 2, 102, 41}, {{"scorpion", 4}, {"imp", 3}, {"brute", 1}, {"plague", 1}, {"mender", 1}}},
+    {"frost", {2, 58, 61, 86}, {{"wolf", 4}, {"wisp", 3}, {"acolyte", 1}, {"cutthroat", 1}, {"lantern", 1}}},
+    {"crater", {66, 46, 102, 86}, {{"skeleton", 2}, {"imp", 2}, {"wisp", 1}, {"brute", 1}, {"plague", 1}, {"lantern", 1}, {"mender", 1}}},
 };
 
 static Loot loot(std::string gear, int gems = 0, int shards = 0, int potion = 0, int ether = 0) {

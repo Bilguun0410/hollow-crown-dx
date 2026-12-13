@@ -33,11 +33,12 @@ struct WorldBossDef {
   double siteX, siteY, leash;
 };
 
+// hp and def are on the phase 3 scale (enemyStats at level 18); atk stays old-scale and the client converts it.
 inline const WorldBossDef WORLD_BOSSES[] = {
     {"eclipse", "Eclipse Titan", "Herald of the Blood Moon", "titan",
-     "During a Blood Moon, while two or more heroes roam the land", 9000, 42, 8, 72, 6000, 450, 20, 0xff3b4a, 80, 27, 420},
+     "During a Blood Moon, while two or more heroes roam the land", 38400, 42, 121, 72, 6000, 450, 20, 0xff3b4a, 80, 27, 420},
     {"bound", "The Bound Colossus", "Chained Beneath the Altar", "colossus",
-     "When two heroes stand together on the Altar of Binding", 12000, 46, 10, 58, 8000, 550, 25, 0x6ff5ff, 84, 64, 380},
+     "When two heroes stand together on the Altar of Binding", 49000, 46, 139, 58, 8000, 550, 25, 0x6ff5ff, 84, 64, 380},
 };
 constexpr int WORLD_BOSS_COUNT = 2;
 

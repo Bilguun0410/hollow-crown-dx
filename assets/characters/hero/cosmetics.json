@@ -1,0 +1,190 @@
+{
+ "frame": [
+  151,
+  118
+ ],
+ "feet": {
+  "width": 22,
+  "height": 12,
+  "offsetX": 64.5,
+  "offsetY": 103
+ },
+ "styles": [
+  "spiky",
+  "long_wavy",
+  "ponytail",
+  "side_braid",
+  "bob",
+  "curly",
+  "twin_tails",
+  "slick_short",
+  "wolf_cut",
+  "top_knot"
+ ],
+ "clips": {
+  "walk": {
+   "framesPerDir": 4,
+   "fps": 8,
+   "loop": true,
+   "rows": [
+    "down",
+    "left",
+    "right",
+    "up"
+   ]
+  },
+  "run": {
+   "framesPerDir": 4,
+   "fps": 11,
+   "loop": true,
+   "rows": [
+    "down",
+    "left",
+    "right",
+    "up"
+   ]
+  },
+  "idle": {
+   "framesPerDir": 2,
+   "fps": 1.6,
+   "loop": true,
+   "rows": [
+    "down",
+    "left",
+    "right",
+    "up"
+   ]
+  },
+  "attack": {
+   "framesPerDir": 4,
+   "fps": 14,
+   "loop": false,
+   "rows": [
+    "down",
+    "left",
+    "right",
+    "up"
+   ]
+  },
+  "skill": {
+   "framesPerDir": 2,
+   "fps": 8,
+   "loop": false,
+   "rows": [
+    "down",
+    "left",
+    "right",
+    "up"
+   ]
+  },
+  "hurt": {
+   "framesPerDir": 1,
+   "fps": 1,
+   "loop": false,
+   "rows": [
+    "down",
+    "left",
+    "right",
+    "up"
+   ]
+  },
+  "die": {
+   "framesPerDir": 4,
+   "fps": 6,
+   "loop": false,
+   "rows": [
+    "down"
+   ]
+  }
+ },
+ "dyes": {
+  "raven": [
+   40,
+   38,
+   52
+  ],
+  "silver": [
+   176,
+   176,
+   190
+  ],
+  "chestnut": [
+   122,
+   74,
+   48
+  ],
+  "blond": [
+   214,
+   172,
+   100
+  ],
+  "crimson": [
+   170,
+   40,
+   52
+  ],
+  "azure": [
+   64,
+   100,
+   184
+  ],
+  "rose": [
+   220,
+   130,
+   160
+  ],
+  "jade": [
+   70,
+   146,
+   112
+  ]
+ },
+ "skins": {
+  "porcelain": [
+   244,
+   206,
+   188
+  ],
+  "fair": [
+   232,
+   186,
+   160
+  ],
+  "light": [
+   222,
+   170,
+   134
+  ],
+  "tan": [
+   200,
+   146,
+   108
+  ],
+  "olive": [
+   170,
+   128,
+   92
+  ],
+  "brown": [
+   138,
+   94,
+   66
+  ],
+  "dark": [
+   104,
+   68,
+   50
+  ],
+  "deep": [
+   74,
+   48,
+   38
+  ]
+ },
+ "skinRef": [
+  214,
+  160,
+  124
+ ],
+ "note": "made by export_game_sheets.py; alpha 254 = dyeable hair, red = ramp position"
+}

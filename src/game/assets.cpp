@@ -51,7 +51,7 @@ void main() {
 
 // Pixel art stays crisp; painted art (portraits, gear icons) is smoothed.
 bool isPixelArt(const std::string& p) {
-  for (const char* k : {"generated/", "sprites/", "anims/", "/walk.png", "/attack.png", "/die.png"})
+  for (const char* k : {"generated/", "sprites/", "anims/", "/walk.png", "/run.png", "/idle.png", "/attack.png", "/die.png"})
     if (p.find(k) != std::string::npos) return true;
   return false;
 }
@@ -123,6 +123,14 @@ void shutdown() {
   UnloadFont(fontPixel);
   UnloadFont(fontSymbol);
   UnloadShader(fill);
+}
+
+void put(const std::string& key, Texture2D t) {
+  auto it = textures.find(key);
+  if (it != textures.end() && it->second.id != t.id) UnloadTexture(it->second);
+  SetTextureFilter(t, TEXTURE_FILTER_POINT);
+  SetTextureWrap(t, TEXTURE_WRAP_CLAMP);
+  textures[key] = t;
 }
 
 const Texture2D& tex(const std::string& path) {

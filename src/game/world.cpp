@@ -2,11 +2,36 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 
+#include "game/enemies.hpp"
+#include "game/progression.hpp"
+#include "game/endgame.hpp"
+#include "common/coop_rules.hpp"
 #include "game/net_client.hpp"
 #include "game/sfx.hpp"
 
 namespace hc {
+
+void logDamage(const std::string& who, double base, double roll, double crit, double def, int level, double mit, double other,
+               double result) {
+  static std::FILE* f = nullptr;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    std::string path = (std::filesystem::path(A::saveDir()) / "damage_log.csv").string();
+    f = std::fopen(path.c_str(), "w");
+    if (f) std::fprintf(f, "time_ms,who,base,roll,crit,defense,attacker_level,mitigation,other,result,expected\n");
+  }
+  if (!f) return;
+  double expected = base * roll * crit * mit * other;
+  std::fprintf(f, "%lld,%s,%.1f,%.3f,%.2f,%.0f,%d,%.4f,%.3f,%.0f,%.1f\n", (long long)A::now(), who.c_str(), base, roll, crit,
+               def, level, mit, other, result, expected);
+  std::fflush(f);
+}
+
 
 using json = nlohmann::json;
 static constexpr double TS = TILE_SIZE;
@@ -35,7 +60,7 @@ WorldScene::WorldScene(NetClient* net) : net_(net) {
   world = buildWorld();
   stats = A::getStats();
 
-  const Character& ch = character(s.hero.characterId);
+  const Character& ch = heroCharacter(s.hero.characterId, s.hero.look);
   player = std::make_unique<Player>(*this, world.startX * TS, world.startY * TS, ch);
 
   createChests();
@@ -60,6 +85,16 @@ WorldScene::WorldScene(NetClient* net) : net_(net) {
     }
   };
   events().startRush = [this](const std::string& tier) { startRush(tier); };
+  events().startRift = [this](int tier) { startRift(tier); };
+  events().arena = [this](const std::string& cmd) {
+    if (cmd == "open") startArena();
+    else if (cmd == "close") stopArena();
+    else if (cmd == "strike" && arena_.active) {
+      arena_.strikers = !arena_.strikers;
+      arena_.taken.clear(), arena_.takenTotal = 0, arena_.strikeStart = now, arena_.nextStrike = now + 600;
+      arena_.lastHeroHp = S().hero.hp;
+    }
+  };
   events().debugWarp = [this] {  // --dev F8: in front of the Proving Grounds
     player->x = (rush_arena::GATE_X1) * TS;
     player->y = (rush_arena::GATE_Y - 1) * TS + TS - 6;
@@ -68,6 +103,36 @@ WorldScene::WorldScene(NetClient* net) : net_(net) {
   };
   events().debugSummon = [this](const std::string& id) {
     if (net_ && net_->online()) net_->debugSummon(id);
+  };
+  events().debugArena = [this](int key) {
+    if (key == KEY_F8) {  // Shift+F8 in a Rift: slay every Rift enemy (tests the Guardian and the rewards)
+      std::vector<Enemy*> list;
+      for (auto& m : monsters_)
+        if (m->active && !m->dead && !m->isBoss && static_cast<Monster*>(m.get())->zone == "rift") list.push_back(m.get());
+      for (Enemy* e : list)
+        if (!e->dead && e->takeHit(*this, e->hp + 1, e->x, e->y, 0)) killEnemy(e);
+      return;
+    }
+    if (key == KEY_F2 && (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT))) {  // role parade: one of each role + an elite
+      const char* types[] = {"brute", "cutthroat", "acolyte", "lantern", "mender", "plague", "boneimp"};
+      int L = std::max(1, S().hero.level);
+      for (int i = 0; i < 7; i++)
+        spawnMonsterAt(types[i], player->x - 300 + i * 100, player->y - 170, "parade", L, false);
+      spawnMonsterAt("brute", player->x, player->y + 170, "parade", L, true);
+      return;
+    }
+    if (key == KEY_F2) spawnDummy();
+    if (key == KEY_F3) devCycleElement(false);
+    if (key == KEY_F4) devCycleElement(true);
+    if (key == KEY_F5) reactionSelfTest();
+    if (key == KEY_F6)  // test gear: a spread of sources around the hero
+      for (int i = 0; i < 6; i++) {
+        DropCtx ctx;
+        ctx.level = std::max(1, S().hero.level), ctx.mainJob = S().hero.build.mainJob;
+        ctx.source = i < 2 ? "monster" : i < 4 ? "chest" : "boss";
+        ctx.minRarity = i >= 4 ? 3 : 0;
+        dropGear(rollItem(ctx), player->x + std::cos(i) * 60, player->y + std::sin(i) * 60);
+      }
   };
   A::setRegion(regionAt((int)std::floor(world.startX), (int)std::floor(world.startY)));
   totemX_ = (rush_arena::TOTEM_X + 0.5) * TS;
@@ -80,7 +145,12 @@ WorldScene::~WorldScene() {
   events().consumed = nullptr;
   events().debugSummon = nullptr;
   events().startRush = nullptr;
+  events().startRift = nullptr;
+  events().arena = nullptr;
+  S().rift.reset();
+  S().arena.reset();
   events().debugWarp = nullptr;
+  events().debugArena = nullptr;
   A::setWorldBossBar(std::nullopt);
   S().rush.reset();
   S().chargeLevel = -1;
@@ -115,12 +185,6 @@ void WorldScene::createBosses() {
   for (const auto& cfg : BOSS_SITES) {
     bool sealed = !cfg.sealedUntil.empty() && !A::bossDefeated(s, cfg.sealedUntil);
     if (!sealed) setDoors(cfg, false);
-    // Gear the hero never picked up (died or reloaded first) waits where the boss fell.
-    std::string gear = A::heroGear(BOSS_TYPES.at(cfg.id).drops.gear, s);
-    if (A::bossDefeated(s, cfg.id) && !gear.empty() && !A::isOwned(gear)) {
-      auto p = spawnPickup("item", cfg.x * TS, cfg.y * TS, 1, gear);
-      p->setVelocity(0, 0);
-    }
     if (A::bossPresent(s, cfg.id)) spawnBoss(cfg, A::bossTier(s, cfg.id));
   }
 }
@@ -155,7 +219,32 @@ void WorldScene::setDoors(const BossSite& cfg, bool closed) {
 }
 
 std::shared_ptr<Monster> WorldScene::spawnMonster(const std::string& type, double x, double y, const std::string& zone) {
-  auto m = std::make_shared<Monster>(*this, x, y, type, zone);
+  const MonsterDef& base = MONSTERS.at(type);
+  if (base.ai == "dummy" || base.ai == "shadow") {
+    auto m = std::make_shared<Monster>(*this, x, y, type, zone);
+    monsters_.push_back(m);
+    return m;
+  }
+  LevelBand band = zoneBand(zone);
+  int level = between(band.min, band.max);
+  return spawnMonsterAt(type, x, y, zone, level, rnd() < eliteChance(level));
+}
+
+std::vector<Enemy*> WorldScene::enemiesNear(double x, double y, double r) {
+  std::vector<Enemy*> out;
+  for (auto& m : monsters_)
+    if (m->active && !m->dead && dist(m->x, m->y, x, y) <= r) out.push_back(m.get());
+  return out;
+}
+
+std::shared_ptr<Monster> WorldScene::spawnMonsterAt(const std::string& type, double x, double y, const std::string& zone, int level,
+                                                     bool elite) {
+  MonsterDef d = monsterAt(type, level, elite);
+  if (elite) {
+    d.affixes = rollAffixes(level);
+    d.name = "Elite " + d.name;
+  }
+  auto m = std::make_shared<Monster>(*this, x, y, type, zone, d);
   monsters_.push_back(m);
   m->alpha = 0;
   m->tweens.add(&m->alpha, 1, 300, now);
@@ -188,7 +277,15 @@ void WorldScene::update(double dt, const std::vector<int>& keysTapped) {
       tapped_.count("recall") > 0,
       tapped_.count("ultimate") > 0,
   };
+  if (ttk_.active) {
+    ttkStep();
+    in = ttkInput();
+  }
+  if (S().bot.on) in = botInput();
   stats = A::getStats();
+  heroEls = heroElements(S().hero.build);
+  player->ch = &heroCharacter(S().hero.characterId, S().hero.look);  // the kit follows job changes (phase 8)
+  S().nearShrine = dist(player->x, player->y, world.shrineX * TS + TS / 2, world.shrineY * TS + TS / 2) < 120;
   player->update(*this, now, in);
   if (tapped_.count("interact")) interact();
   tapped_.clear();
@@ -202,13 +299,29 @@ void WorldScene::update(double dt, const std::vector<int>& keysTapped) {
       m->setVelocity(0, 0);
       continue;
     }
-    m->think(*this, now);
+    tickStatuses(m.get());
+    if (m->dead || !m->active) continue;
+    if (m->held(now)) {  // frozen, stunned or rooted
+      m->setVelocity(0, 0);
+      continue;
+    }
+    double slow = m->slowPct;
+    if (slow > 0) {
+      double s0 = m->def.speed;
+      m->def.speed = s0 * (1 - slow);
+      m->think(*this, now);
+      m->def.speed = s0;
+    } else {
+      m->think(*this, now);
+    }
   }
   for (auto& [id, b] : worldBosses_) b->tick(now, dt);
   for (auto& b : fading_) b->tick(now, dt);
 
   updateBosses();
   updateRush();
+  updateRift();
+  updateArena();
   updateProjectiles();
   updatePickups();
   physics();
@@ -237,10 +350,11 @@ void WorldScene::update(double dt, const std::vector<int>& keysTapped) {
     updatePrompt();
     updateWorldBossBar();
   }
-  if (now >= nextRespawn_) {
+  if (now >= nextRespawn_ && !ttk_.active) {
     nextRespawn_ = now + 3000;
     respawnTick();
   }
+  A::tickFlask(dt);
   if (now >= nextRegen_) {
     nextRegen_ = now + 1000;
     regenTick();
@@ -255,7 +369,8 @@ void WorldScene::regenTick() {
   if (player->mode == "dead") return;
   const auto& hero = S().hero;
   if (stats["hpRegen"] > 0 && hero.hp < stats["maxHp"]) A::heal(stats["hpRegen"]);
-  if (stats["mpRegen"] > 0 && hero.mp < stats["maxMp"]) A::restoreMp(stats["mpRegen"]);
+  // Base MP regen: 2% of Max MP per second, plus gear and passives.
+  if (hero.mp < stats["maxMp"]) A::restoreMp(stats["maxMp"] * 0.02 + stats["mpRegen"]);
 }
 
 void WorldScene::cleanup() {
@@ -408,28 +523,40 @@ void WorldScene::physics() {
 
 // ------------------------------------------------------------------ combat
 
-void WorldScene::meleeHit(const RectF& rect, double power, double knock) {
+void WorldScene::meleeHit(const RectF& rect, double power, double knock, double poiseMul) {
   double x = player->x, y = player->y;
   for (auto& m : targets())
-    if (rect.intersects(m.bounds())) damageEnemy(m, stats["atk"] * power, DamageSource::Melee, x, y, knock);
+    if (rect.intersects(m.bounds())) damageEnemy(m, stats["atk"] * power, DamageSource::Melee, x, y, knock, poiseMul);
   std::vector<std::pair<int, int>> tiles;
   for (int ty = (int)std::floor(rect.top() / TS); ty <= (int)std::floor(rect.bottom() / TS); ty++)
     for (int tx = (int)std::floor(rect.left() / TS); tx <= (int)std::floor(rect.right() / TS); tx++) tiles.push_back({tx, ty});
   cutTiles(tiles);
 }
 
-void WorldScene::areaHit(double cx, double cy, double radius, double power, double knock) {
+void WorldScene::areaHit(double cx, double cy, double radius, double power, double knock, double poiseMul) {
   for (auto& m : targets()) {
     RectF b = m.bounds();
     double nx = clampd(cx, b.left(), b.right());
     double ny = clampd(cy, b.top(), b.bottom());
-    if (dist(cx, cy, nx, ny) <= radius) damageEnemy(m, stats["atk"] * power, DamageSource::Melee, cx, cy, knock);
+    if (dist(cx, cy, nx, ny) <= radius) damageEnemy(m, stats["atk"] * power, DamageSource::Melee, cx, cy, knock, poiseMul);
   }
   std::vector<std::pair<int, int>> tiles;
   for (int ty = (int)std::floor((cy - radius) / TS); ty <= (int)std::floor((cy + radius) / TS); ty++)
     for (int tx = (int)std::floor((cx - radius) / TS); tx <= (int)std::floor((cx + radius) / TS); tx++)
       if (dist(cx, cy, tx * TS + TS / 2, ty * TS + TS / 2) <= radius) tiles.push_back({tx, ty});
   cutTiles(tiles);
+}
+
+void WorldScene::magicArea(double cx, double cy, double radius, double power, uint32_t color) {
+  shockwave(cx, cy, radius);
+  burst(Burst::Spark, cx, cy, 16, color);
+  for (auto& m : targets()) {
+    RectF b = m.bounds();
+    double nx = clampd(cx, b.left(), b.right());
+    double ny = clampd(cy, b.top(), b.bottom());
+    if (dist(cx, cy, nx, ny) <= radius)
+      damageEnemy(m, stats["matk"] * power * stats["magic"], DamageSource::Bolt, cx, cy, 160, 1.5);
+  }
 }
 
 void WorldScene::cutTiles(const std::vector<std::pair<int, int>>& tiles) {
@@ -447,30 +574,140 @@ void WorldScene::cutTiles(const std::vector<std::pair<int, int>>& tiles) {
  * Melee | Bolt are the hero's own attacks, so crits and damage passives
  * apply. Thorns | Blossom are secondary damage: no crits, no chaining.
  */
-void WorldScene::damageEnemy(Target m, double base, DamageSource source, double fromX, double fromY, double knock) {
+void WorldScene::damageEnemy(Target m, double base, DamageSource source, double fromX, double fromY, double knock, double poiseMul) {
   if (m.enemy && m.enemy->dead) return;
   if (m.wb && m.wb->dead) return;
   const Stats& st = stats;
   bool byHero = source == DamageSource::Melee || source == DamageSource::Bolt;
-  double def = m.enemy ? m.enemy->def.def : m.wb->def->def;
-  double dmg = base * (0.9 + rnd() * 0.2) - def * 0.5;
+  bool isReaction = source == DamageSource::Reaction;
+  Enemy* e = m.enemy;
+  // Damage = sum over element portions of Base x Share x roll x Mit x Aff x Dmg% x Amp,
+  // then x Crit x passives x Break (stats doc). Mit = K / (K + Defense or Resistance x (1 - Pen)).
+  double def = e ? e->def.def : m.wb->def->def;
+  int level = S().hero.level;
+  double roll = 0.9 + rnd() * 0.2;
+  double passive = byHero || isReaction ? st["kitPower"] : 1;  // Archetype balance tuning
   bool crit = false;
   if (byHero) {
     double hp = S().hero.hp;
-    if (st.has("berserker")) dmg *= 1 + 0.6 * (1 - hp / st["maxHp"]);
-    if (st.has("executioner") && m.enemy && m.enemy->hp < m.enemy->maxHp * 0.3) dmg *= 1.75;
-    crit = rnd() < st["critRate"];
-    if (crit) dmg *= st["critDmg"];
+    if (st.has("berserker")) passive *= 1 + 0.6 * (1 - hp / st["maxHp"]);
+    if (st.has("executioner") && e && e->hp < e->maxHp * 0.3) passive *= 1.75;
+    crit = forceCrit || rnd() < st["critRate"];
+    passive *= hitMul;
+    if (source == DamageSource::Bolt && A::overheated()) passive *= 1.3;
+    if (A::heroHas("attackup")) passive *= 1.1;
+    if (A::heroHas("weaken")) passive *= 0.85;
+    if (A::heroHas("runic")) {  // Runic Bastion: a block charged this hit
+      passive *= 1.5;
+      S().heroStatus.erase("runic");
+    }
+    // playstyle: spell hits (Bolts, or Sub-infused hits) while holding a melee weapon
+    bool melee = st["hasWeapon"] > 0 ? st["weaponRanged"] == 0 : !character(S().hero.characterId).rangedBasic;
+    bool spell = source == DamageSource::Bolt || (heroEls.sub > Physical && heroEls.subShare > 0) ||
+                 (heroEls.native > Physical && heroEls.resonance >= 0.3);
+    if (melee && spell && e) A::featEvent("spellMeleeHits");
   }
-  double vuln = m.enemy ? m.enemy->vulnerability(now) : 1;
-  dmg = std::max(1.0, std::round(dmg * vuln));
+  struct Portion { El el; double share; const std::string* flavour; };
+  std::vector<Portion> portions;
+  if (byHero) {
+    portions.push_back({heroEls.native, 1 - heroEls.subShare, &heroEls.nativeFlavour});
+    if (heroEls.sub != NoEl && heroEls.subShare > 0) portions.push_back({heroEls.sub, heroEls.subShare, &heroEls.subFlavour});
+  } else {
+    portions.push_back({isReaction ? (El)reactionElement_ : Physical, 1, nullptr});
+  }
+  double rb = st["reactBonus"];
+  double sumMit = 0, sumAll = 0, extraKnock = 0, extraPoise = 1;
+  std::vector<std::pair<const Reaction*, std::pair<El, El>>> pending;
+  std::string tags;
+  for (auto& p : portions) {
+    double pen = byHero ? heroEls.pen + st["pen"] : 0;
+    double amp = 1;
+    if (e && byHero) {
+      El aura = (El)e->auraNow(now);
+      const Reaction* r = react(aura, p.el, e->has("freeze", now));
+      if (r && r->kind == ReactKind::Amplify) {
+        amp = 1 + (r->value - 1) * (1 + rb) * (elemSet4(p.el) || elemSet4(aura) ? 1.2 : 1);
+        e->aura = -1;  // Amplify uses the aura up
+        if (r->id == "impact") {
+          const std::string& fl = *p.flavour;
+          if (fl == "neutral") pen += 0.10;
+          if (fl == "kinetic") extraKnock = 260, extraPoise = 2;
+          if (fl == "martial" && !crit && rnd() < 0.15) crit = true;
+        }
+        if (r->id == "steam") e->statusUntil["blind"] = now + 4000;
+        floatText(m.x(), e->y - e->displayH() - 40, r->name, rgb(r->color), 24);
+        tags += std::string(" ") + r->name;
+        A::featEvent("reactions");
+      } else if (r) {
+        double& ready = r->id == "twilight" ? e->twilightReadyAt : e->reactReadyAt;
+        if (now >= ready) {
+          ready = now + (r->id == "twilight" ? 10000 : 1000);
+          if (r->id != "twilight") e->reactReadyAt = now + 1000;
+          pending.push_back({r, {p.el, aura}});
+          tags += std::string(" ") + r->name;
+          A::featEvent("reactions");
+        }
+      } else if (p.el != Physical) {
+        e->aura = p.el;
+        e->auraUntil = now + (elemSet4(p.el) ? 6000 : 4000);
+      }
+    }
+    double armour = p.el == Physical ? def * (1 - (e && e->has("break", now) ? e->defDownPct : 0))
+                                     : def * (1 - (e && e->has("resdown", now) ? e->resDownPct : 0));
+    double mitP = mitigation(armour * (1 - std::min(0.5, pen)), level);
+    double dmgPct = 1 + (p.el == heroEls.native && byHero ? heroEls.resonance : 0) +
+                    (byHero || isReaction ? st[std::string(elementId(p.el)) + "Dmg"] : 0);
+    sumMit += p.share * mitP;
+    sumAll += p.share * mitP * affinity(e, p.el) * dmgPct * amp;
+  }
+  double mit = sumMit;
+  double critMul = crit ? st["critDmg"] : 1;
+  double vuln = e ? e->vulnerability(now) : 1;
+  double brk = e && e->broken(now) ? BREAK_DAMAGE : 1;
+  double other = passive * vuln * brk * (sumMit > 0 ? sumAll / sumMit : 1);
+  double dmg = std::max(1.0, std::round(base * roll * critMul * mit * other));
+  if (S().dev) {
+    std::string els = byHero ? std::string(elementName(heroEls.native)) +
+                                   (heroEls.sub != NoEl ? std::string("+") + elementName(heroEls.sub) : std::string())
+                             : isReaction ? std::string(elementName((El)reactionElement_)) : std::string("Physical");
+    logDamage((isReaction ? "reaction>" : "hero>") + (e ? e->def.name : std::string(m.wb->def->name)) + " [" + els + tags + "]",
+              base, roll, critMul, def, level, mit, other, dmg);
+  }
+  knock += extraKnock;
+  if (isReaction) {
+    // A reaction's own hit: no crit, no poise, no gauge; just numbers in its colour.
+    double top = e->y - e->displayH() + (e->flying ? 10 : 0);
+    floatText(m.x() + 14, top - 10, fmtInt(dmg), rgb(elementColor((El)reactionElement_)), 22);
+    if (e->takeHit(*this, dmg, fromX, fromY, 0)) killEnemy(e);
+    else if (e->isBoss) A::updateBossHp(e->hp);
+    return;
+  }
+  // Poise: hits fill the bar (charged and heavy skills fill it faster); full = Break.
+  if (e && byHero) {
+    double ref = source == DamageSource::Bolt ? std::max(1.0, st["matk"] * st["magic"]) : std::max(1.0, st["atk"]);
+    double poiseDmg = POISE_PER_POWER * (base / ref) * (poiseMul > 0 ? poiseMul : 1) * extraPoise;
+    if (e->addPoise(poiseDmg, now)) {
+      floatText(m.x(), e->y - e->displayH() - 24, "BREAK!", rgb(0xffd34a), 30);
+      burst(Burst::Spark, m.x(), e->y - e->displayH() / 2, 18, 0xffd34a);
+      shake(120, 0.006);
+      sfx::crit();
+    }
+  }
+  // Burst and Control reactions land after the hit itself.
+  if (e && !pending.empty()) {
+    for (auto& [r, els] : pending) {
+      if (e->dead) break;
+      applyReaction(e, *r, els.first, els.second);
+    }
+    if (e->dead) return;
+  }
   double top = m.enemy ? m.enemy->y - m.enemy->displayH() + (m.enemy->flying ? 10 : 0) : m.wb->y - m.wb->displayH();
   bool killed = false;
 
   if (m.wb) {
     // Hidden bosses: the server owns their HP and may bounce the hit off the Bond Shield.
     if (!byHero || !net_ || !net_->online()) return;
-    net_->hitWorldBoss(m.wb->id, dmg);
+    net_->hitWorldBoss(m.wb->id, dmg, jobClass(S().hero.build.mainJob) == "tank" ? coop::TANK_THREAT : 1.0);
     if (m.wb->shield) {
       floatText(m.wb->x, top, "IMMUNE", rgb(0x9ff8ff), 24);
       sfx::error();
@@ -483,6 +720,7 @@ void WorldScene::damageEnemy(Target m, double base, DamageSource source, double 
     if (rush_.active && dynamic_cast<Shade*>(m.enemy)) rush_.damage += std::min(dmg, hpBefore);
   }
   if (byHero && now >= player->ultFxUntil) A::addUlt(2.5);
+  if (byHero) A::meterEvent("hit");
 
   Color color = crit ? rgb(0xffe066) : byHero ? WHITE : rgb(0xff9ad5);
   double mx = m.x(), my = m.y();
@@ -496,7 +734,11 @@ void WorldScene::damageEnemy(Target m, double base, DamageSource source, double 
     sfx::hit();
   }
 
-  if (byHero && st["lifesteal"] > 0) A::heal(std::max(1.0, std::round(dmg * st["lifesteal"])));
+  {
+    double ls = st["lifesteal"];
+    if (st.has("syn:bloodreaver") && S().hero.hp < st["maxHp"] * 0.5) ls += 0.10;  // Bloodreaver
+    if (byHero && ls > 0) A::heal(std::max(1.0, std::round(dmg * ls)));
+  }
   if (crit && st.has("fatalBlossom")) blossom(m, dmg);
   if (killed && m.enemy) killEnemy(m.enemy);  // last: it removes the enemy
 }
@@ -518,6 +760,8 @@ void WorldScene::killEnemy(Enemy* m) {
   if (m->isBoss) return killBoss(static_cast<Boss*>(m));
   auto* monster = static_cast<Monster*>(m);
   if (now >= player->ultFxUntil) A::addUlt(6);
+  if (monster->zone != "test" && monster->zone != "rush") killFeats(false);
+  if (monster->zone == "rift") riftKilled(monster);
   if (monster->zone == "rush") {
     // EXP Rush: nothing drops; the kill goes into the rush meter instead.
     sfx::kill();
@@ -540,12 +784,59 @@ void WorldScene::killEnemy(Enemy* m) {
   floatText(m->x, m->y - 56, "+" + fmtInt(gained) + " EXP", rgb(0xb4f06a), 20);
   if (stats["mpOnKill"] > 0) A::restoreMp(stats["mpOnKill"]);
   A::recordKill(monster->type);
-  if (monster->zone != "boss") dropLoot(m->def.drops, m->x, m->y - 16);
+  if (ttk_.active) ttkKilled(m);
+  bool farmable = monster->zone != "boss" && monster->zone != "test" && monster->zone != "summon";
+  if (monster->zone != "test") A::killRewards(m->def.element, false);  // flask charge, Element Shards
+  if (farmable) dropLoot(m->def.drops, m->x, m->y - 16);
+  // Gear (phase 5): item level = the monster's level. Elites always drop, and can drop Epics.
+  if (farmable && (m->def.elite || rnd() < 0.06 * (1 + stats["dropBoost"]))) {
+    DropCtx ctx;
+    ctx.level = m->def.level, ctx.source = m->def.elite ? "elite" : "monster", ctx.element = m->def.element;
+    ctx.mainJob = S().hero.build.mainJob;
+    dropGear(rollItem(ctx), m->x, m->y - 16);
+  }
+  if (m->hasAffix("explosive")) {  // Explosive Elites: a ring, then a blast 1 s later
+    double ex = m->x, ey = m->y - 6, r = 95, dmg = m->def.atk * 2.5;
+    int lvl = m->def.level;
+    auto ring = telegraph(ex, ey, r, 1000);
+    timers.after(now, 1000, [this, ring, ex, ey, r, dmg, lvl] {
+      ring->alive = false;
+      sfx::stomp();
+      burst(Burst::Puff, ex, ey, 22, 0xff8a3a);
+      shockwave(ex, ey, r);
+      if (dist(ex, ey, player->x, player->y) < r + 8) player->hurt(*this, dmg, ex, ey, lvl, Fire);
+    });
+  }
   m->active = false;
+}
+
+void WorldScene::coopTaunt() {
+  if (net_ && net_->online() && !worldBosses_.empty()) net_->taunt();
+}
+void WorldScene::coopHealed(double amount) {
+  if (net_ && net_->online() && !worldBosses_.empty() && amount > 0) net_->healed(amount);
+}
+
+void WorldScene::killFeats(bool boss) {
+  const auto& s = S();
+  const Build& b = s.hero.build;
+  A::featEvent("kills");
+  if (s.hero.hp < stats["maxHp"] * 0.5) A::featEvent("lowHpKills");
+  int debuffs = 0;
+  for (const char* d : {"burn", "chill", "slow", "weaken"}) debuffs += A::heroHas(d) ? 1 : 0;
+  if (debuffs >= 3) A::featEvent("debuffKills");
+  if (ruleHolds(s, "summoner")) A::featEvent("summonKills");
+  if (boss) {
+    A::featEvent("bossKills");
+    bool melee = stats["hasWeapon"] > 0 ? stats["weaponRanged"] == 0 : !character(s.hero.characterId).rangedBasic;
+    const JobDef* mj = jobs().job(b.mainJob);
+    if (melee && mj && mj->archetype == "magic-knight") A::featEvent("meleeBossKills");
+  }
 }
 
 void WorldScene::killBoss(Boss* b) {
   bool flawless = bossDamageTaken_ == 0;
+  killFeats(true);
   A::addUlt(25);
   auto self = std::static_pointer_cast<Boss>(b->shared_from_this());
   b->setVelocity(0, 0);
@@ -582,8 +873,14 @@ void WorldScene::killBoss(Boss* b) {
     gems.gemsMin = def.drops.gemsMin, gems.gemsMax = def.drops.gemsMax;
     dropLoot(gems, b->x, b->y - 30);
     for (int i = 0; i < def.drops.shards; i++) spawnPickup("shard", b->x, b->y - 30);
-    std::string gear = A::heroGear(def.drops.gear);
-    if (!gear.empty() && !A::isOwned(gear)) spawnPickup("item", b->x, b->y - 30, 1, gear);
+    A::killRewards(def.element, true);
+    // Gear (phase 5): one Epic-or-better piece and one more roll.
+    for (int k = 0; k < 2; k++) {
+      DropCtx ctx;
+      ctx.level = def.level, ctx.source = "boss", ctx.element = def.element, ctx.mainJob = S().hero.build.mainJob;
+      ctx.minRarity = k == 0 ? 3 : 1;
+      dropGear(rollItem(ctx), b->x, b->y - 30);
+    }
     setDoors(b->cfg, false);
     A::defeatBoss(b->id, flawless);
     b->active = false;
@@ -612,8 +909,14 @@ void WorldScene::updateBosses() {
 
 void WorldScene::contact(Enemy* m) {
   if (m->dead || (m->isBoss && !static_cast<Boss*>(m)->engaged) || m->alpha < 0.5) return;
-  double atk = m->def.atk * (m->isBoss ? static_cast<Boss*>(m)->contactMul : 1);
-  double taken = player->hurt(*this, atk, m->x, m->y);
+  if (m->broken(now) || m->disabled(now)) return;  // broken, frozen or stunned
+  if (m->def.atk <= 0) return;                       // training dummy
+  if (!m->isBoss && static_cast<Monster*>(m)->zone == "test") return;  // time-to-kill targets never hit back
+  if (m->has("blind", now) && rnd() < 0.2) return;   // Steam: misses 20% more
+  double atk = m->def.atk * (m->isBoss ? static_cast<Boss*>(m)->contactMul : 1) * m->atkMul();
+  double taken = player->hurt(*this, atk, m->x, m->y, m->def.level, elementFromId(m->def.element));
+  if (taken > 0) heroStatusFrom(elementFromId(m->def.element));
+  if (taken > 0 && m->hasAffix("vampiric")) m->hp = std::min(m->maxHp, m->hp + taken);
   if (taken > 0 && stats["thorns"] > 0)
     damageEnemy({m, nullptr}, atk * stats["thorns"], DamageSource::Thorns, player->x, player->y, 200);
 }
@@ -660,10 +963,18 @@ void WorldScene::onWorldBossEvent(const std::string& name, const json& msg) {
       A::toast("The Bond Shield holds", "info", "", "Strike together with another hero to shatter it.");
     }
   } else if (name == "reward") {
-    A::worldBossReward(msg.value("id", ""), msg.value("exp", 0), msg.value("gems", 0), msg.value("shards", 0), msg.value("team", 1));
+    std::vector<std::string> share;
+    if (msg.contains("shareWith") && msg["shareWith"].is_array())
+      for (auto& u : msg["shareWith"])
+        if (u.is_string()) share.push_back(u);
+    A::worldBossReward(msg.value("id", ""), msg.value("exp", 0), msg.value("gems", 0), msg.value("shards", 0), msg.value("team", 1), share);
     burst(Burst::Spark, player->x, player->y - 40, 50, 0xffe08a);
   } else if (name == "defeated") {
     std::string id = msg.value("id", "");
+    if (S().bot.on) {
+      S().bot.defeatedAt = now;
+      std::printf("COOP defeated %s\n", id.c_str()), std::fflush(stdout);
+    }
     auto it = worldBosses_.find(id);
     if (it != worldBosses_.end()) {
       auto b = it->second;
@@ -717,12 +1028,14 @@ void WorldScene::worldBossAttack(const json& msg) {
   Player& p = *player;
   auto it = worldBosses_.find(msg.value("id", ""));
   if (it == worldBosses_.end() || dist(it->second->x, it->second->y, p.x, p.y) > 1400) return;
-  double atk = msg.value("atk", 0.0);
+  // The server keeps old-scale numbers: convert to a level-WB_LEVEL enemy's hit.
+  double atk = enemyStats(1, msg.value("atk", 0.0), 0, WB_LEVEL).atk;
   if (msg.value("kind", "") == "nova") {
     int count = msg.value("count", 16);
     for (int i = 0; i < count; i++) {
       double angle = msg.value("offset", 0.0) + (i * kPI * 2) / count;
       ShotOpts o{"orb", msg.value("speed", 230.0), atk};
+      o.level = WB_LEVEL;
       o.tint = msg.value("tint", 0xffffffu);
       o.scale = 1.4;
       fireEnemyShot(msg.value("x", 0.0), msg.value("y", 0.0), angle, o);
@@ -742,7 +1055,7 @@ void WorldScene::worldBossAttack(const json& msg) {
       shockwave(sx, sy, r);
       burst(Burst::Puff, sx, sy, 16, 0x9d9585);
       sfx::stomp();
-      if (dist(sx, sy, player->x, player->y) <= r + 8) player->hurt(*this, atk, sx, sy);
+      if (dist(sx, sy, player->x, player->y) <= r + 8) player->hurt(*this, atk, sx, sy, WB_LEVEL);
     });
   }
 }
@@ -767,34 +1080,39 @@ void WorldScene::fireEnemyShot(double x, double y, double angle, const ShotOpts&
   s.vx = std::cos(angle) * o.speed;
   s.vy = std::sin(angle) * o.speed;
   s.atk = o.atk;
+  s.level = o.level;
+  s.element = o.element;
   s.tint = o.tint;
   s.color = o.tint.value_or(0xffffff);
   s.spin = o.spin;
   s.scale = o.scale;
+  s.status = o.status;
   s.expiresAt = now + 4000;
   shots_.push_back(s);
 }
 
 /** power: damage as a multiple of Attack (x Magic). */
-void WorldScene::firePlayerBolt(double x, double y, double dirX, double dirY, double power) {
+void WorldScene::firePlayerBolt(double x, double y, double dirX, double dirY, double power, uint32_t tint, double radius) {
   double base = std::atan2(dirY, dirX);
   // Twin Bolt splits every cast into a three-way fan.
   if (stats.has("twinBolt")) {
-    for (double off : {0.0, -0.26, 0.26}) spawnBolt(x, y, base + off, power);
+    for (double off : {0.0, -0.26, 0.26}) spawnBolt(x, y, base + off, power, tint, radius);
   } else {
-    spawnBolt(x, y, base, power);
+    spawnBolt(x, y, base, power, tint, radius);
   }
 }
 
-void WorldScene::spawnBolt(double x, double y, double angle, double power) {
+void WorldScene::spawnBolt(double x, double y, double angle, double power, uint32_t tint, double radius) {
   Projectile b;
   b.tex = "orb";
   b.x = x, b.y = y;
   b.vx = std::cos(angle) * 540;
   b.vy = std::sin(angle) * 540;
   b.power = power;
-  b.tint = 0x9ac4ff;
-  b.scale = 1.3;
+  b.tint = tint;
+  b.radius = radius;
+  b.scale = radius > 0 ? 1.9 : 1.3;
+  b.burn = nextBoltBurn, b.healPct = nextBoltHeal, b.physical = nextBoltPhysical;
   b.trail = true;
   b.expiresAt = now + 850;
   bolts_.push_back(b);
@@ -818,7 +1136,10 @@ void WorldScene::updateProjectiles() {
       continue;
     }
     if (hurtbox.contains(s.x, s.y) && !p.isInvulnerable(now)) {
-      p.hurt(*this, s.atk, s.x - s.vx, s.y - s.vy);
+      if (p.hurt(*this, s.atk, s.x - s.vx, s.y - s.vy, s.level, s.element) > 0) {
+        heroStatusFrom(s.element);
+        if (!s.status.empty()) A::heroBuff(s.status, s.status == "slow" ? 2500 : 4000);
+      }
       burst(Burst::Spark, s.x, s.y, 6, s.color);
       continue;
     }
@@ -839,9 +1160,23 @@ void WorldScene::updateProjectiles() {
         hit = m;
         break;
       }
-    if (hit) damageEnemy(*hit, stats["atk"] * b.power * stats["magic"], DamageSource::Bolt, b.x - b.vx, b.y - b.vy, 180);
+    if (hit && b.radius <= 0) {
+      damageEnemy(*hit, b.physical ? stats["atk"] * b.power : stats["matk"] * b.power * stats["magic"],
+                  b.physical ? DamageSource::Melee : DamageSource::Bolt, b.x - b.vx, b.y - b.vy, 180);
+      if (b.healPct > 0) A::heal(std::max(1.0, std::round(stats["maxHp"] * b.healPct)));
+    }
     if (hit || now > b.expiresAt || solidAt(b.x, b.y + 20)) {
-      burst(Burst::Spark, b.x, b.y, 10, 0x9ac4ff);
+      burst(Burst::Spark, b.x, b.y, 10, b.tint.value_or(0x9ac4ff));
+      if (b.radius > 0) {  // Fireball: bursts where it lands
+        magicArea(b.x, b.y, b.radius, b.power, b.tint.value_or(0xff8a3a));
+        if (b.burn > 0)  // Cinder Core: everything caught keeps burning
+          for (auto& m : monsters_)
+            if (m->active && !m->dead && dist(m->x, m->y - 20, b.x, b.y) <= b.radius) {
+              m->statusUntil["burn"] = now + 4000;
+              addDot(m.get(), stats["matk"] * b.burn, 4000, Fire, 0xff7a3a);
+            }
+        sfx::stomp();
+      }
       continue;
     }
     keep.push_back(b);
@@ -858,6 +1193,24 @@ void WorldScene::dropLoot(const Drops& d, double x, double y, bool) {
   for (auto [kind, chance] : {std::pair<const char*, double>{"heart", d.heart}, {"potion", d.potion}, {"ether", d.ether},
                               {"shard", d.shard}, {"stamina", d.stamina}})
     if (chance > 0 && rnd() < chance * boost) spawnPickup(kind, x, y);
+}
+
+void WorldScene::dropGear(const ItemInst& item, double x, double y) {
+  auto it = std::make_shared<Pickup>();
+  it->kind = "gear";
+  it->gear = item;
+  it->x = x, it->y = y;
+  it->t = &assets::tex("assets/items/icons/" + item.def().icon + ".png");
+  it->scale = 34.0 / std::max(1, it->t->height);
+  double w = 34, h = 34;
+  it->bodyDX = -w / 2, it->bodyDY = -h / 2, it->bodyW = w, it->bodyH = h;
+  it->spawnedAt = now;
+  it->expiresAt = INFINITY;
+  double a = rnd() * kPI * 2, sp = 90 + rnd() * 110;
+  it->setVelocity(std::cos(a) * sp, std::sin(a) * sp);
+  it->dragX = it->dragY = 420;
+  pickups_.push_back(it);
+  if (item.rarity >= 3) floatText(x, y - 40, item.rar().name + "!", rgb(item.rar().color), 22);
 }
 
 std::shared_ptr<Pickup> WorldScene::spawnPickup(const std::string& kind, double x, double y, int value, const std::string& itemId) {
@@ -907,7 +1260,7 @@ void WorldScene::collect(Pickup& it) {
   double x = it.x, y = it.y;
   if (it.kind == "gem") {
     int value = (int)std::lround(it.value * (1 + stats["gemBoost"]));
-    A::addCurrency("gems", value);
+    A::addCurrency("gold", value);
     sfx::gem();
     floatText(x, y - 10, "+" + std::to_string(value), rgb(gemColor(it.value)), 20);
   } else if (it.kind == "heart") {
@@ -923,6 +1276,18 @@ void WorldScene::collect(Pickup& it) {
     sfx::coin();
     uint32_t c = it.kind == "potion" ? 0xff8a9a : it.kind == "ether" ? 0x8ab8ff : 0x9be36a;
     floatText(x, y - 10, "+" + consumable(it.kind).name, rgb(c), 20);
+  } else if (it.kind == "gear" && it.gear && A::autoSalvages(*it.gear)) {
+    A::gainSalvage(*it.gear);  // auto-salvage (Gear tab setting)
+    sfx::coin();
+    floatText(x, y - 10, "Salvaged " + itemName(*it.gear), rgb(0xb8a8ff), 18);
+  } else if (it.kind == "gear" && it.gear) {
+    if (!A::addItem(*it.gear)) {
+      if (now - it.spawnedAt > 3000) A::toast("Your bag is full");
+      it.spawnedAt = now;  // try again in a moment
+      return;
+    }
+    sfx::chest();
+    floatText(x, y - 10, itemName(*it.gear), rgb(it.gear->rar().color), 20);
   } else if (it.kind == "item") {
     if (!it.itemId.empty()) A::grantItem(it.itemId);
     sfx::chest();
@@ -980,8 +1345,11 @@ void WorldScene::updatePrompt() {
   std::string t = findInteractable(nullptr);
   if (t == "altar") return A::setPrompt(altarPrompt());
   if (t == "chest") return A::setPrompt("E · Open the chest");
-  if (t == "rush")
-    return A::setPrompt(rush_.active ? "The shadows are upon you. Hold out!" : "E · Begin the EXP Rush  (fight your own shadows for 2 min)");
+  if (t == "rush") {
+    if (rift_.active) return A::setPrompt("The Rift holds. Slay, then face its Guardian!");
+    return A::setPrompt(rush_.active ? "The shadows are upon you. Hold out!"
+                                     : "E · Proving Grounds  (EXP Rush · balance arena · Rifts)");
+  }
   if (t == "shrine") return A::setPrompt("E · Pray at the shrine  (heal · save · shop)");
   if (t == "seal") return A::setPrompt("A violet seal bars the way. Defeat the Warden of the Ruins to the east.");
   if (t == "eclipse") return A::setPrompt("Scorched glass in the sand… something vast fell here. It returns under a Blood Moon.");
@@ -997,8 +1365,8 @@ void WorldScene::interact() {
     A::openChest(c->cfg.id, c->cfg.loot);
     burst(Burst::Spark, c->x, c->y - 10, 18, 0xffe08a);
     const Loot& loot = c->cfg.loot;
-    std::string gear = !loot.item.empty() ? loot.item : A::heroGear(loot.gear);
-    const Texture2D& icon = !gear.empty() ? assets::tex(item(gear)->icon)
+    std::string gear = !loot.item.empty() || !loot.gear.empty() ? "assets/items/icons/essence.png" : "";
+    const Texture2D& icon = !gear.empty() ? assets::tex(gear)
                                           : assets::sprite(loot.shards ? "shard" : loot.potion ? "potion" : "gem_blue");
     auto img = addImage(icon, c->x, c->y - 20);
     img->depth = FX_DEPTH;
@@ -1006,7 +1374,7 @@ void WorldScene::interact() {
     img->tweens.add(&img->y, c->y - 70, 600, now).curve = ease::backOut;
     img->tweens.add(&img->alpha, 0, 400, now, 1400).done = [img] { img->alive = false; };
   } else if (t == "rush") {
-    if (!rush_.active) A::openOverlay(Overlay::Rush);
+    if (!rush_.active && !rift_.active) A::openOverlay(Overlay::Rush);
   } else if (t == "shrine") {
     A::prayAtShrine();
     burst(Burst::Spark, player->x, player->y - 40, 20, 0x9fe8ff);
@@ -1047,7 +1415,8 @@ void WorldScene::setRushGate(bool closed) {
 }
 
 void WorldScene::startRush(const std::string& tierId) {
-  if (rush_.active || player->mode == "dead") return;
+  if (rush_.active || rift_.active || player->mode == "dead") return;
+  if (arena_.active) stopArena();
   const RushTier& tier = rushTier(tierId);
   const Stats st = A::getStats();
   const double m = tier.statMult;
@@ -1057,6 +1426,7 @@ void WorldScene::startRush(const std::string& tierId) {
   d.hp = std::max(1.0, std::round(st["maxHp"] * m));
   d.atk = std::max(1.0, st["atk"] * m * SHADOW_CONTACT);  // contact damage
   d.def = st["def"] * m;
+  d.level = S().hero.level;
   d.speed = std::max(70.0, st["speed"] * m);
 
   rush_ = RushRun{};
@@ -1180,10 +1550,281 @@ void WorldScene::rushFallen() {
   endRush(false);
 }
 
+// ------------------------------------------------------------------ Rifts (phase 10)
+
+void WorldScene::clearArena() {
+  const RectF inside{rush_arena::INSIDE.x0 * TS, rush_arena::INSIDE.y0 * TS, (rush_arena::INSIDE.x1 - rush_arena::INSIDE.x0 + 1) * TS,
+                     (rush_arena::INSIDE.y1 - rush_arena::INSIDE.y0 + 1) * TS};
+  for (auto& mon : monsters_) {
+    if (mon->isBoss || !mon->active || !inside.contains(mon->x, mon->y - 4)) continue;
+    burst(Burst::Puff, mon->x, mon->y - 20, 8, 0xd6d0e6);
+    mon->active = false;
+  }
+  RectF pb = player->body();
+  if (!(inside.contains(pb.left(), pb.top()) && inside.contains(pb.right(), pb.bottom()))) {
+    player->x = totemX_ - TS * 1.5;
+    player->y = totemY_ + TS * 0.5;
+  }
+}
+
+void WorldScene::startRift(int tier) {
+  if (rift_.active || rush_.active || player->mode == "dead") return;
+  if (S().hero.level < rift::LEVEL && !S().dev) {
+    A::toast("The Rift won't open", "info", "", "Rifts open at hero level 100.");
+    return;
+  }
+  tier = std::clamp(tier, 1, rift::unlockedTier(S()));
+  if (arena_.active) stopArena();
+  clearArena();
+  rift_ = {};
+  rift_.active = true;
+  rift_.tier = tier;
+  rift_.startedAt = now;
+  rift_.endsAt = now + rift::TIME_MS;
+  rift_.nextSpawn = now + 900;
+  setRushGate(true);
+  shots_.clear();
+  A::toast("Rift · Tier " + std::to_string(tier), "level", "",
+           "Slay " + std::to_string(rift::KILL_GOAL) + " to call the Guardian. " + std::string(elementName(elementFromId(rift::element(tier)))) + " rules this Rift.");
+  sfx::gate();
+  sfx::roar();
+  shake(400, 0.008);
+  burst(Burst::Spark, totemX_, totemY_ - 50, 30, elementColor(elementFromId(rift::element(tier))));
+}
+
+void WorldScene::spawnRiftMonster(bool guardian) {
+  static const char* TYPES[] = {"brute", "cutthroat", "acolyte", "lantern", "mender", "plague", "boneimp"};
+  const auto& in = rush_arena::INSIDE;
+  int tx = 0, ty = 0;
+  double x = 0, y = 0;
+  for (int i = 0; i < 24; i++) {
+    randomTileIn(in, rnd, tx, ty);
+    x = tx * TS + TS / 2, y = ty * TS + TS - 6;
+    if (solidTile(tx, ty) || dist(x, y, totemX_, totemY_) < 60) continue;
+    if (dist(x, y, player->x, player->y) >= 220) break;
+  }
+  int T = rift_.tier;
+  std::string type = guardian ? "brute" : TYPES[between(0, 6)];
+  auto m = spawnMonsterAt(type, x, y, "rift", rift::LEVEL, guardian || rnd() < 0.12);
+  if (!m) return;
+  MonsterDef& d = m->def;
+  double hpK = rift::hpMul(T), atkK = rift::atkMul(T);
+  if (guardian) {
+    MonsterDef b = bossAt("golem", rift::LEVEL, 0);
+    d.name = "Rift Guardian", d.role = "boss", d.def = b.def, d.poise = b.poise;
+    d.hp = b.hp * 0.45;  // about 90 s at your own level: a run's finale, not a full boss fight
+    d.atk *= 1.2;
+    m->scale = 2;
+    m->bodyDX *= 2, m->bodyDY *= 2, m->bodyW *= 2, m->bodyH *= 2;
+    rift_.guardian = m;
+    rift_.guardianUp = true;
+    floatText(x, y - 150, "RIFT GUARDIAN", rgb(0xff8a3a), 30);
+    sfx::roar();
+    shake(300, 0.01);
+  }
+  d.hp = std::round(d.hp * hpK), d.atk = std::round(d.atk * atkK);
+  if (d.hasRanged) d.ranged.atk = std::round(d.ranged.atk * atkK);
+  d.element = rift::element(T);
+  m->maxHp = m->hp = d.hp;
+  m->alpha = 0;
+  m->tweens.add(&m->alpha, 1, 400, now);
+  burst(Burst::Puff, x, y - 30, 14, 0x2a2040);
+}
+
+void WorldScene::updateRift() {
+  if (!rift_.active) return;
+  auto& r = rift_;
+  if (!r.guardianUp) {
+    int alive = 0;
+    for (auto& m : monsters_)
+      if (m->active && !m->dead && !m->isBoss && static_cast<Monster*>(m.get())->zone == "rift") alive++;
+    if (alive < rift::MAX_ALIVE && now >= r.nextSpawn && r.kills + alive < rift::KILL_GOAL) {
+      spawnRiftMonster(false);
+      r.nextSpawn = now + 700;
+    }
+    if (r.kills >= rift::KILL_GOAL) spawnRiftMonster(true);
+  }
+  RiftHud h;
+  h.tier = r.tier, h.kills = r.kills, h.goal = rift::KILL_GOAL, h.msLeft = std::max(0.0, r.endsAt - now);
+  h.element = rift::element(r.tier), h.guardian = r.guardianUp;
+  if (auto g = r.guardian.lock()) h.guardianHp = g->hp, h.guardianMax = g->maxHp;
+  S().rift = h;
+  if (now >= r.endsAt) endRift(false);
+}
+
+void WorldScene::riftKilled(Monster* m) {
+  if (!rift_.active) return;
+  auto g = rift_.guardian.lock();
+  if (g && g.get() == m) {
+    // The Guardian: Legendary or better, with a chance of Mythic and (tier 5+) Primordial.
+    for (int k = 0; k < 2; k++) {
+      DropCtx ctx;
+      ctx.level = rift::LEVEL, ctx.source = "boss", ctx.element = rift::element(rift_.tier), ctx.mainJob = S().hero.build.mainJob;
+      ctx.minRarity = k == 0 ? (rnd() < rift::primordialChance(rift_.tier) ? 6 : rnd() < rift::mythicChance(rift_.tier) ? 5 : 4) : 3;
+      dropGear(rollItem(ctx), m->x + (k ? 40 : -40), m->y - 30);
+    }
+    endRift(true);
+    return;
+  }
+  rift_.kills++;
+}
+
+void WorldScene::endRift(bool cleared) {
+  if (!rift_.active) return;
+  rift_.active = false;
+  double secs = (now - rift_.startedAt) / 1000;
+  for (auto& m : monsters_) {
+    if (!m->active || m->isBoss || static_cast<Monster*>(m.get())->zone != "rift") continue;
+    burst(Burst::Puff, m->x, m->y - 30, 12, 0x2a2040);
+    m->active = false;
+  }
+  shots_.clear();
+  setRushGate(false);
+  S().rift.reset();
+  if (cleared) {
+    burst(Burst::Spark, player->x, player->y - 40, 40, 0xffe08a);
+    floatText(player->x, player->y - 110, "RIFT CLEARED!", rgb(0xffe08a), 34);
+  } else {
+    Stats st = A::getStats();
+    A::heal(st["maxHp"]);
+    A::restoreMp(st["maxMp"]);
+    Player& p = *player;
+    if (p.mode == "dead" || S().hero.hp <= 1) {
+      p.mode = "idle";
+      p.endPose();
+      p.tweens.clear();
+      p.alpha = 1;
+      p.tint.reset();
+      p.bodyEnabled = true;
+      p.setVelocity(0, 0);
+    }
+    p.invulnUntil = now + 2500;
+    p.x = (rush_arena::GATE_X1) * TS;
+    p.y = (rush_arena::GATE_Y - 1) * TS + TS - 6;
+    burst(Burst::Spark, p.x, p.y - 40, 24, 0x9fe8ff);
+  }
+  A::riftFinished(rift_.tier, cleared, rift_.kills, secs);
+}
+
+void WorldScene::riftFallen() {
+  if (!rift_.active) return;
+  sfx::death();
+  shake(300, 0.01);
+  endRift(false);
+}
+
+// ------------------------------------------------------------------ balance arena (phase 10)
+
+void WorldScene::startArena() {
+  if (rift_.active || rush_.active) return;
+  stopArena();
+  clearArena();
+  arena_ = {};
+  arena_.active = true;
+  static const std::pair<const char*, const char*> ROLES[] = {{"brute", "brute"},  {"cutthroat", "skirmisher"}, {"acolyte", "caster"},
+                                                              {"lantern", "summoner"}, {"mender", "healer"},     {"plague", "disruptor"},
+                                                              {"boneimp", "minion"}};
+  int L = S().hero.level;
+  double x0 = (rush_arena::INSIDE.x0 + 1.5) * TS, x1 = (rush_arena::INSIDE.x1 - 0.5) * TS;
+  double y = (rush_arena::INSIDE.y1 - 1) * TS + TS - 6;  // a row near the bottom fence, below the totem
+  for (int i = 0; i < 7; i++) {
+    MonsterDef d = monsterAt(ROLES[i].first, L);
+    d.name = std::string("Dummy · ") + role(ROLES[i].second).name;
+    d.hp = 1e9, d.atk = 0, d.poise = 1e9, d.drops = Drops{}, d.element = "";
+    double x = x0 + (x1 - x0) * i / 6.0;
+    auto m = std::make_shared<Monster>(*this, x, y, ROLES[i].first, "test", d);
+    m->immovable = true;
+    m->aimX = m->x, m->aimY = m->y;
+    monsters_.push_back(m);
+    arena_.dummies.push_back(m);
+    arena_.lastHp[m.get()] = m->hp;
+    burst(Burst::Puff, x, y - 30, 10, 0xd6d0e6);
+  }
+  arena_.lastHeroHp = S().hero.hp;
+  A::toast("Balance arena", "info", "", "A dummy of each role, at your level. Hit them: the meter compares you with your Class target.");
+}
+
+void WorldScene::stopArena() {
+  if (!arena_.active) return;
+  for (auto& w : arena_.dummies)
+    if (auto m = w.lock()) {
+      burst(Burst::Puff, m->x, m->y - 30, 10, 0xd6d0e6);
+      m->active = false;
+    }
+  arena_ = {};
+  S().arena.reset();
+}
+
+void WorldScene::updateArena() {
+  if (!arena_.active) return;
+  auto& a = arena_;
+  auto& s = S();
+  // damage dealt: HP every dummy lost since last frame (hits, skills, reactions, damage over time)
+  double defHit = 0;
+  for (auto& w : a.dummies) {
+    auto m = w.lock();
+    if (!m || !m->active) continue;
+    double lost = a.lastHp[m.get()] - m->hp;
+    if (lost > 0) {
+      if (a.firstHit == 0) a.firstHit = now;
+      a.dealt.push_back({now, lost});
+      a.total += lost;
+      defHit = m->def.def;
+    }
+    if (m->hp < 1e8) m->hp = m->maxHp;  // never dies
+    a.lastHp[m.get()] = m->hp;
+  }
+  while (!a.dealt.empty() && now - a.dealt.front().first > 10000) a.dealt.pop_front();
+  // the strikers: the balance test's stream, a brute's hit every 1.1 s, Physical and Fire in turn
+  if (a.strikers) {
+    if (now >= a.nextStrike && player->mode != "dead") {
+      a.nextStrike = now + 1100;
+      a.strikes++;
+      double atk = monsterAt("brute", s.hero.level).atk;
+      double got = player->hurt(*this, atk, player->x, player->y + 1, s.hero.level, a.strikes % 2 ? Physical : Fire);
+      player->setVelocity(0, 0);  // no knockback: the hero stays where they stand
+      a.taken.push_back({now, got});
+      a.takenTotal += got;
+    }
+    if (player->mode != "dead") {  // keep the hero standing: the meter measures, it doesn't kill
+      Stats st = A::getStats();
+      if (s.hero.hp < st["maxHp"] * 0.25) s.hero.hp = st["maxHp"];
+    }
+  }
+  a.lastHeroHp = s.hero.hp;
+  while (!a.taken.empty() && now - a.taken.front().first > 20000) a.taken.pop_front();
+
+  ArenaHud h;
+  std::string cls = jobClass(s.hero.build.mainJob);
+  auto tg = balance::classTarget(cls);
+  double win = a.dealt.empty() ? 0 : std::min(10.0, std::max(1.0, (now - std::max(a.firstHit, now - 10000)) / 1000));
+  double sum10 = 0;
+  for (auto& [t, v] : a.dealt) sum10 += v;
+  h.dps10 = win > 0 ? sum10 / win : 0;
+  h.secs = a.firstHit > 0 ? (now - a.firstHit) / 1000 : 0;
+  h.total = a.total;
+  h.dpsAll = h.secs > 1 ? a.total / h.secs : 0;
+  double def = defHit > 0 ? defHit : averageHero().at("def") * levelCurve(s.hero.level);
+  static double lastDef = 0;
+  if (defHit > 0) lastDef = defHit;
+  if (lastDef > 0) def = lastDef;
+  h.target = refDps(s.hero.level, def) * balance::DPS_CAL * tg.first;
+  h.strikers = a.strikers;
+  double tw = a.strikers ? std::min(20.0, std::max(1.0, (now - a.strikeStart) / 1000)) : 0, tsum = 0;
+  for (auto& [t, v] : a.taken) tsum += v;
+  h.takenPerSec = tw > 0 ? tsum / tw : 0;
+  Stats st = A::getStats();
+  h.timeToDie = h.takenPerSec > 0 ? st["maxHp"] / h.takenPerSec : 0;
+  h.survTarget = balance::REF_SURVIVAL_S * tg.second;
+  h.cls = cls;
+  S().arena = h;
+}
+
 // ------------------------------------------------------------------ Recall
 
 std::string WorldScene::recallBlocked() const {
   if (rush_.active) return "The rush totem's seal holds you here";
+  if (rift_.active) return "The Rift holds you here";
   for (auto& b : bosses_)
     if (b->engaged && !b->dead) return "The arena's doors hold you here";
   return "";
@@ -1550,6 +2191,551 @@ void WorldScene::draw() {
     float a = (float)((flashUntil_ - real) / flashDur_);
     DrawRectangle(0, 0, VIEW_W, VIEW_H, withAlpha(flashColor_, a));
   }
+}
+
+// ------------------------------------------------------------------ elements and statuses (phase 4)
+
+static bool listHas(const std::string& list, const char* id) {
+  size_t start = 0;
+  while (start <= list.size()) {
+    size_t end = list.find(',', start);
+    if (end == std::string::npos) end = list.size();
+    if (list.compare(start, end - start, id) == 0) return true;
+    start = end + 1;
+  }
+  return false;
+}
+
+double WorldScene::affinity(const Enemy* e, int element) const {
+  if (!e || element < 0) return 1;
+  const char* id = elementId((El)element);
+  if (listHas(e->def.weak, id)) return 1.3;
+  if (listHas(e->def.resist, id)) return 0.7;
+  return 1;
+}
+
+void WorldScene::reactionHit(Enemy* e, double amount, int element, uint32_t color) {
+  if (!e || e->dead || amount <= 0) return;
+  (void)color;
+  reactionElement_ = element;
+  damageEnemy(Target{e, nullptr}, amount, DamageSource::Reaction, e->x, e->y, 0, 0);
+}
+
+void WorldScene::addDot(Enemy* e, double total, double ms, int element, uint32_t color) {
+  int ticks = std::max(1, (int)std::round(ms / 500));
+  e->dots.push_back({total / ticks, now + ms, now + 500, color, element});
+}
+
+void WorldScene::applyControl(Enemy* e, const std::string& status, double ms, double buildAmount) {
+  double rb = stats["reactBonus"];
+  ms *= 1 + rb;
+  if (!e->isBoss) {
+    e->statusUntil[status] = std::max(e->statusUntil[status], now + ms);
+    if (status == "freeze" || status == "stun" || status == "root") e->setVelocity(0, 0);
+    return;
+  }
+  // Bosses: the status fills a bar; a full bar triggers it and hardens the next one (x1.5 for 30 s).
+  double need = 100 * (now < e->buildupHardUntil[status] ? 1.5 : 1);
+  double& bar = e->buildup[status];
+  bar += buildAmount * (1 + rb);
+  if (bar < need) return;
+  bar = 0;
+  e->buildupHardUntil[status] = now + 30000;
+  if (status == "stun") {
+    // Interrupt and heavy Poise damage instead of a long stun.
+    e->addPoise(e->def.poise * 0.5, now);
+    e->staggerUntil = std::max(e->staggerUntil, now + 600);
+    floatText(e->x, e->y - e->displayH() - 44, "INTERRUPT", rgb(0xf0e070), 26);
+  } else {
+    e->statusUntil[status] = now + std::min(ms, 1500.0);
+    e->setVelocity(0, 0);
+    floatText(e->x, e->y - e->displayH() - 44, status == "freeze" ? "FROZEN" : "ROOTED", rgb(0xaee8ff), 26);
+  }
+}
+
+void WorldScene::applyReaction(Enemy* e, const Reaction& r, El trigger, El aura) {
+  double rb = stats["reactBonus"];
+  double base = std::max(stats["atk"], stats["matk"] * stats["magic"]) * (1 + rb) *
+                (elemSet4(trigger) || elemSet4(aura) ? 1.2 : 1);
+  double top = e->y - e->displayH() - 40;
+  floatText(e->x, top, r.name, rgb(r.color), 26);
+  burst(Burst::Spark, e->x, e->y - e->displayH() / 2, 14, r.color);
+  // Element Shards (phase 6): a reaction sometimes crystallises one of the triggering element
+  if (trigger != Physical && e->def.level > 0 && rnd() < 0.05) A::addMat(std::string("shard_") + elementId(trigger));
+  El aspect = trigger == Light || trigger == Dark ? trigger : aura;
+  const std::string& flavour = heroEls.native == aspect ? heroEls.nativeFlavour : heroEls.subFlavour;
+  if (S().dev) logDamage("reaction:" + r.id + " [" + elementName(aura) + "<-" + elementName(trigger) + "]", base, 1, 1, 0, 1, 1, r.value, 0);
+
+  if (r.id == "magma") {
+    e->statusUntil["burn"] = now + 4000;
+    addDot(e, base * r.value, 4000, Fire, r.color);
+  } else if (r.id == "scorch") {
+    e->statusUntil["burn"] = now + 5000;
+    addDot(e, base * r.value * 5, 5000, Fire, r.color);
+    // spreads to the 2 nearest foes
+    std::vector<std::pair<double, Enemy*>> near;
+    for (auto& o : monsters_)
+      if (o.get() != e && o->active && !o->dead && dist(o->x, o->y, e->x, e->y) < 200)
+        near.push_back({dist(o->x, o->y, e->x, e->y), o.get()});
+    std::sort(near.begin(), near.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    for (size_t i = 0; i < near.size() && i < 2; i++) {
+      near[i].second->statusUntil["burn"] = now + 5000;
+      addDot(near[i].second, base * r.value * 5, 5000, Fire, r.color);
+    }
+  } else if (r.id == "tempest") {
+    e->statusUntil["shock"] = now + 2000;
+    reactionHit(e, base * r.value, Lightning, r.color);
+    int jumps = 0;
+    for (auto& o : monsters_) {
+      if (jumps >= 4) break;
+      if (o.get() == e || !o->active || o->dead || dist(o->x, o->y, e->x, e->y) > 220) continue;
+      jumps++;
+      burst(Burst::Spark, o->x, o->y - o->displayH() / 2, 8, r.color);
+      o->statusUntil["shock"] = now + 2000;
+      reactionHit(o.get(), base * r.value, Lightning, r.color);
+    }
+  } else if (r.id == "blast") {
+    auto self = e->shared_from_this();
+    auto ring = telegraph(e->x, e->y - 10, 60, 1000);
+    timers.after(now, 1000, [this, self, ring, amount = base * r.value, c = r.color] {
+      ring->alive = false;
+      if (self->dead || !self->active) return;
+      shake(100, 0.006);
+      self->statusUntil["break"] = now + 6000;
+      self->defDownPct = 0.2;
+      reactionHit(self.get(), amount, Earth, c);
+    });
+  } else if (r.id == "frost") {
+    e->statusUntil["chill"] = now + 4000;
+    e->slowPct = std::max(e->slowPct, 0.3);
+    if (now > e->frostUntil) e->frostStacks = 0;
+    e->frostStacks++;
+    e->frostUntil = now + 4000;
+    if (e->frostStacks >= 3) {
+      e->frostStacks = 0;
+      applyControl(e, "freeze", 1500, 50);
+    }
+  } else if (r.id == "verdant") {
+    applyControl(e, "root", 2000, 40);
+    A::heal(std::round(base * r.value));
+    floatText(player->x, player->y - 100, "+" + fmtInt(base * r.value), rgb(0x7ee07a), 22);
+  } else if (r.id == "magnet") {
+    for (auto& o : monsters_) {
+      if (o.get() == e || !o->active || o->dead || o->isBoss) continue;
+      double d = dist(o->x, o->y, e->x, e->y);
+      if (d > 220 || d < 20) continue;
+      double a = angleTo(o->x, o->y, e->x, e->y);
+      o->setVelocity(std::cos(a) * d * 2.5, std::sin(a) * d * 2.5);
+      o->staggerUntil = now + 400;
+    }
+    applyControl(e, "root", 600, 20);
+    reactionHit(e, base * r.value, Wind, r.color);
+  } else if (r.id == "static") {
+    applyControl(e, "stun", e->isBoss ? 300 : 800, 50);
+    A::heroBuff("haste", 5000);
+  } else if (r.id == "radiant") {
+    double amt = base * (r.value + (flavour == "astral" ? 0.4 : 0));
+    reactionHit(e, amt, Light, r.color);
+    if (flavour == "divinity") A::heal(std::round(amt * 0.5));
+    if (flavour == "yang") A::heroBuff("attackup", 5000);
+  } else if (r.id == "corrupt") {
+    e->statusUntil["curse"] = now + 4000;
+    addDot(e, base * r.value, 4000, Dark, r.color);
+    if (flavour == "void") e->statusUntil["resdown"] = now + 6000, e->resDownPct = 0.15;
+    if (flavour == "blood") A::heal(std::round(base * r.value * 0.3));
+    if (flavour == "yin") e->statusUntil["slow"] = now + 4000, e->slowPct = std::max(e->slowPct, 0.2);
+  } else if (r.id == "twilight") {
+    flash(160, rgb(r.color));
+    reactionHit(e, base * r.value, Dark, r.color);
+  } else if (r.id == "shatter") {
+    e->statusUntil.erase("freeze");
+    reactionHit(e, base * r.value, Physical, r.color);
+  }
+}
+
+void WorldScene::tickStatuses(Enemy* e) {
+  for (size_t i = 0; i < e->dots.size();) {
+    auto& d = e->dots[i];
+    if (now >= d.next) {
+      d.next += 500;
+      Enemy::Dot copy = d;
+      reactionHit(e, copy.perTick, copy.element, copy.color);
+      if (e->dead) return;
+    }
+    if (now >= e->dots[i].until) e->dots.erase(e->dots.begin() + i);
+    else i++;
+  }
+  if (!e->has("chill", now) && !e->has("slow", now)) e->slowPct = 0;
+}
+
+void WorldScene::heroStatusFrom(int element) {
+  if (rnd() > 0.35) return;
+  switch (element) {
+    case Fire: A::heroBuff("burn", 3000); break;
+    case Water: A::heroBuff("chill", 3000); break;
+    case Earth: A::heroBuff("slow", 2000); break;
+    case Dark: A::heroBuff("weaken", 5000); break;
+    default: break;
+  }
+}
+
+void WorldScene::spawnDummy() {
+  auto d = spawnMonster("dummy", player->x + 110, player->y, "test");
+  A::toast("Training dummy", "info", "", "F3 / F4 cycle Main / Sub element, F5 runs every reaction.");
+  (void)d;
+}
+
+void WorldScene::devCycleElement(bool sub) {
+  int& v = sub ? devSub : devNative;
+  if (v < -1) v = sub ? -1 : 0;
+  else v = v + 1 >= EL_COUNT ? (sub ? -1 : 0) : v + 1;
+  heroEls = heroElements(S().hero.build);
+  A::toast(std::string("Test elements: ") + elementName(heroEls.native) + " + " +
+           (heroEls.sub != NoEl ? elementName(heroEls.sub) : heroEls.resonance > 0 ? "resonance" : "none"));
+}
+
+void WorldScene::reactionSelfTest() {
+  auto d = spawnMonster("dummy", player->x + 140, player->y + 60, "test");
+  int savedN = devNative, savedS = devSub;
+  for (int a = 0; a < EL_COUNT; a++)
+    for (int b = -1; b < EL_COUNT; b++) {
+      devNative = a, devSub = b;
+      heroEls = heroElements(S().hero.build);
+      d->aura = -1, d->reactReadyAt = 0, d->twilightReadyAt = 0, d->statusUntil.clear(), d->frostStacks = 0;
+      for (int k = 0; k < 4; k++) {  // a few hits: aura, then reactions (and frost stacks to a freeze)
+        d->reactReadyAt = 0;
+        damageEnemy(Target{d.get(), nullptr}, stats["atk"], DamageSource::Melee, player->x, player->y, 0, 0);
+      }
+      if (d->has("freeze", now)) {
+        devNative = Physical, devSub = -1;
+        heroEls = heroElements(S().hero.build);
+        d->reactReadyAt = 0;
+        damageEnemy(Target{d.get(), nullptr}, stats["atk"], DamageSource::Melee, player->x, player->y, 0, 0);
+      }
+    }
+  devNative = savedN, devSub = savedS;
+  heroEls = heroElements(S().hero.build);
+  A::toast("Reaction self-test done", "info", "", "See damage_log.csv");
+}
+
+bool WorldScene::elemSet4(int element) const {
+  if (element <= 0) return false;
+  for (auto& sd : itemData().sets)
+    if (sd.family == "elemental" && sd.element == elementId((El)element)) return stats.has("set4:" + sd.id);
+  return false;
+}
+
+// ------------------------------------------------------------------ time-to-kill test (phase 7)
+
+void WorldScene::startTtkTest(const std::string& job) {
+  ttk_ = {};
+  ttk_.active = true;
+  ttk_.job = job;
+  static const std::vector<std::pair<std::string, std::string>> TYPES = {
+      {"brute", "brute"},   {"cutthroat", "skirmisher"}, {"acolyte", "caster"},  {"lantern", "summoner"},
+      {"mender", "healer"}, {"plague", "disruptor"},     {"boneimp", "minion"}};
+  for (int L : {1, 25, 50, 100}) {
+    for (auto& [type, roleId] : TYPES) ttk_.cases.push_back({L, type, roleId, false, false, role(roleId).ttk});
+    ttk_.cases.push_back({L, "brute", "elite brute", true, false, role("brute").ttk * ELITE_HP});
+    ttk_.cases.push_back({L, "brute", "boss", false, true, role("boss").ttk});
+  }
+  ttk_.rows.push_back(
+      "job,level,target,role_ttk_s,measured_s,in_range,enemy_hp,enemy_def,hero_hp,hero_atk,hero_matk,hit_pct_of_hero_hp,timeout");
+  // clear the area: the test runs alone
+  for (auto& m : monsters_)
+    if (!m->isBoss) m->active = false;
+  ttk_.nextAt = now + 500;
+}
+
+static constexpr double BALANCE_DPS_SECS = 40, BALANCE_SURV_SECS = 80;
+
+void WorldScene::startBalanceTest(int level, const std::string& only) {
+  ttk_ = {};
+  ttk_.active = true, ttk_.balance = true;
+  ttk_.job = "balance_" + std::to_string(level);
+  for (auto& jb : jobs().jobs) {
+    if (!only.empty() && jb.id != only) continue;
+    TtkCase d{level, "brute", "damage", false, false, BALANCE_DPS_SECS, "dps", jb.id};
+    TtkCase v{level, "brute", "survival", false, false, BALANCE_SURV_SECS, "surv", jb.id};
+    ttk_.cases.push_back(d), ttk_.cases.push_back(v);
+  }
+  for (auto& m : monsters_)
+    if (!m->isBoss) m->active = false;
+  ttk_.nextAt = now + 500;
+}
+
+void WorldScene::ttkStep() {
+  auto& t = ttk_;
+  if (t.idx >= t.cases.size()) return;
+  auto e = t.target.lock();
+  const TtkCase& c = t.cases[t.idx];
+  if (c.kind != "ttk" && e && e->active) {  // balance case: runs for a fixed time
+    auto& s = S();
+    if (c.kind == "surv") {
+      // A brute-sized hit every 1.1 s (just past the hero's 1 s grace after a hit), physical and Fire in turn,
+      // through the full hit order (dodge, block, Defense or Resistance, barrier). Count what got through,
+      // then top the hero up so it never dies.
+      Stats st = A::getStats();
+      if (now >= t.nextHit) {
+        t.nextHit = now + 1100;
+        t.hits++;
+        player->hurt(*this, t.hitAtk, player->x, player->y + 1, c.level, t.hits % 2 ? Physical : Fire);
+        player->setVelocity(0, 0);
+      }
+      if (s.hero.hp < t.lastHp) t.taken += t.lastHp - s.hero.hp;
+      s.hero.hp = st["maxHp"], t.lastHp = s.hero.hp;
+      S().ultGauge = 0;
+    }
+    if (now - t.spawnedAt < c.target * 1000) return;
+    double secs = (now - t.spawnedAt) / 1000;
+    Stats st = A::getStats();
+    if (c.kind == "dps") {
+      t.dps[c.job] = (e->maxHp - e->hp) / secs;
+    } else {
+      double perSec = t.taken / secs;
+      t.surv[c.job] = perSec > 0 ? st["maxHp"] / perSec : 9999;  // seconds to die under that stream
+    }
+    std::printf("BALANCE %s %s %.1f\n", c.job.c_str(), c.kind.c_str(), c.kind == "dps" ? t.dps[c.job] : t.surv[c.job]);
+    std::fflush(stdout);
+    e->active = false;
+    if (auto e2 = t.target2.lock()) e2->active = false;
+    t.target.reset(), t.target2.reset();
+    t.idx++;
+    t.nextAt = now + 300;
+    if (t.idx >= t.cases.size()) balanceFinish();
+    return;
+  }
+  if (e && e->active && !e->dead) {
+    if (now - t.spawnedAt > c.target * 5 * 1000) {  // give up at 5x the target
+      e->active = false;
+      ttkFinish((now - t.spawnedAt) / 1000, true);
+    }
+    return;
+  }
+  if (now < t.nextAt) return;
+  auto& s = S();
+  if (t.balance) {
+    if (t.job != c.job || t.level != c.level) {
+      referenceLoadout(s, c.job, c.level);
+      A::refreshKit();
+      t.level = c.level;
+    }
+    t.job = c.job;
+  } else if (t.level != c.level) {
+    referenceLoadout(s, t.job, c.level);
+    t.level = c.level;
+  }
+  Stats st = A::getStats();
+  s.hero.hp = st["maxHp"], s.hero.mp = st["maxMp"];
+  S().ultGauge = 0;
+  if (t.balance) {
+    s.heroStatus = {};
+    player->ch = &heroCharacter(s.hero.characterId, s.hero.look);
+    bool rangedHero = st["hasWeapon"] > 0 ? st["weaponRanged"] > 0 : player->ch->rangedBasic;
+    double avgDef = std::round(averageHero().at("def") * levelCurve(c.level));
+    auto spawnAt = [&](const std::string& type, double x, bool attacks) {
+      MonsterDef d = monsterAt(type, c.level);
+      d.hp = 1e10, d.def = avgDef, d.poise = 1e9;
+      if (!attacks) d.atk = 0;
+      d.drops = Drops{};
+      d.element = "";
+      auto m = std::make_shared<Monster>(*this, x, player->y, type, attacks ? "balance" : "test", d);
+      m->immovable = true;
+      m->aimX = m->x, m->aimY = m->y;
+      monsters_.push_back(m);
+      return m;
+    };
+    if (c.kind == "dps") {
+      auto m = spawnAt("brute", player->x + (rangedHero ? 170 : 62), false);
+      if (!rangedHero) m->x = player->x + 36 + m->displayW() * 0.3;
+      t.target = m;
+    } else {
+      auto m = spawnAt("brute", player->x + 90, false);  // the scripted attacker (it stands; the test deals its hits)
+      t.target = m;
+      t.hitAtk = monsterAt("brute", c.level).atk;
+      t.taken = 0, t.lastHp = s.hero.hp, t.hits = 0, t.nextHit = now + 200;
+      s.hero.barrier = 0;
+    }
+    t.spawnedAt = now;
+    return;
+  }
+  // the target stands just in front of the hero (casters: a little further), facing right
+  bool ranged = st["hasWeapon"] > 0 ? st["weaponRanged"] > 0 : player->ch->rangedBasic;
+  double tx = player->x + (ranged ? 170 : 62), ty = player->y;
+  MonsterDef d = monsterAt(c.type, c.level, c.elite);
+  if (c.boss) {
+    MonsterDef b = bossAt("golem", c.level, 0);
+    d.hp = b.hp, d.def = b.def, d.atk = b.atk, d.level = b.level, d.poise = b.poise, d.role = "boss";
+  }
+  auto m = std::make_shared<Monster>(*this, tx, ty, c.type, "test", d);
+  if (c.boss) {
+    m->scale = 2;
+    m->bodyDX *= 2, m->bodyDY *= 2, m->bodyW *= 2, m->bodyH *= 2;
+  }
+  if (!ranged) m->x = player->x + 36 + m->displayW() * 0.3;  // within reach, edge to edge
+  m->immovable = true;
+  m->aimX = m->x, m->aimY = m->y;
+  monsters_.push_back(m);
+  t.target = m;
+  t.spawnedAt = now;
+}
+
+void WorldScene::ttkKilled(Enemy* e) {
+  auto t = ttk_.target.lock();
+  if (t && t.get() == e) ttkFinish((now - ttk_.spawnedAt) / 1000, false);
+}
+
+void WorldScene::ttkFinish(double secs, bool timeout) {
+  auto& t = ttk_;
+  const TtkCase& c = t.cases[t.idx];
+  Stats st = A::getStats();
+  auto e = t.target.lock();
+  double hp = e ? e->maxHp : 0, def = e ? e->def.def : 0, atk = e ? e->def.atk : 0;
+  double hitPct = st["maxHp"] > 0 ? atk * mitigation(st["def"], c.level) / st["maxHp"] * 100 : 0;
+  double lo = 2, hi = 4;  // core systems doc: normal enemies 2-4 s, Elites 15-25 s, bosses 2-4 min
+  if (c.elite) lo = 15, hi = 25;
+  if (c.boss) lo = 120, hi = 240;
+  char buf[400];
+  std::snprintf(buf, sizeof buf, "%s,%d,%s,%.1f,%.2f,%s,%.0f,%.0f,%.0f,%.0f,%.0f,%.1f,%s", t.job.c_str(), c.level, c.label.c_str(),
+                c.target, secs, secs >= lo && secs <= hi ? "yes" : "no", hp, def, st["maxHp"], st["atk"], st["matk"], hitPct,
+                timeout ? "yes" : "no");
+  t.rows.push_back(buf);
+  std::printf("TTK %s\n", buf);
+  std::fflush(stdout);
+  t.target.reset();
+  t.idx++;
+  t.nextAt = now + 300;
+  if (t.idx >= t.cases.size()) {
+    std::ofstream f(A::saveDir() + "/ttk_" + t.job + ".csv");
+    for (auto& r : t.rows) f << r << "\n";
+    t.active = false;
+    t.done = true;
+  }
+}
+
+void WorldScene::balanceFinish() {
+  auto& t = ttk_;
+  double avgD = 0, avgS = 0;
+  for (auto& [j, v] : t.dps) avgD += v / t.dps.size();
+  for (auto& [j, v] : t.surv) avgS += v / t.surv.size();
+  std::map<std::string, std::vector<std::string>> byClass;
+  for (auto& jb : jobs().jobs) byClass[jobClass(jb.id)].push_back(jb.id);
+  std::vector<std::string> rows = {"job,class,hidden,dps,damage_index,damage_target,survival_s,survival_index,survival_target"};
+  int L = t.cases.empty() ? 100 : t.cases[0].level;
+  for (auto& jb : jobs().jobs) {
+    if (!t.dps.count(jb.id)) continue;
+    auto tg = balance::classTarget(jobClass(jb.id));
+    char buf[300];
+    std::snprintf(buf, sizeof buf, "%s,%s,%s,%.0f,%.3f,%.2f,%.2f,%.3f,%.2f", jb.id.c_str(), jobClass(jb.id).c_str(),
+                  jb.hidden ? "yes" : "no", t.dps[jb.id], t.dps[jb.id] / avgD, tg.first, t.surv[jb.id], t.surv[jb.id] / avgS,
+                  tg.second);
+    rows.push_back(buf);
+  }
+  rows.push_back("");
+  rows.push_back("class,jobs,damage_index,damage_target,damage_off_pct,survival_index,survival_target,survival_off_pct,pass");
+  bool all = true;
+  for (auto& [cls, ids] : byClass) {
+    double d = 0, v = 0;
+    int n = 0;
+    for (auto& id : ids) n += t.dps.count(id);
+    if (!n) continue;
+    for (auto& id : ids)
+      if (t.dps.count(id)) d += t.dps[id] / avgD / n, v += t.surv[id] / avgS / n;
+    auto tg = balance::classTarget(cls);
+    double offD = (d / tg.first - 1) * 100, offS = (v / tg.second - 1) * 100;
+    bool pass = std::abs(offD) <= 10 && std::abs(offS) <= 10;
+    all = all && pass;
+    char buf[300];
+    std::snprintf(buf, sizeof buf, "%s,%d,%.3f,%.2f,%+.1f,%.3f,%.2f,%+.1f,%s", cls.c_str(), n, d, tg.first, offD, v,
+                  tg.second, offS, pass ? "yes" : "no");
+    rows.push_back(buf);
+    std::printf("BALANCE class %s\n", buf);
+  }
+  char buf[200];
+  std::snprintf(buf, sizeof buf, "average dps %.0f vs reference %.0f (x%.2f); average survival %.1f s; level %d; %s", avgD,
+                refDps(L, averageHero().at("def") * levelCurve(L)), avgD / refDps(L, averageHero().at("def") * levelCurve(L)), avgS, L,
+                all ? "ALL CLASSES PASS" : "SOME CLASSES FAIL");
+  rows.push_back(buf);
+  std::printf("BALANCE %s\n", buf);
+  std::fflush(stdout);
+  std::ofstream f(A::saveDir() + "/" + t.job.substr(0, 0) + "balance_" + std::to_string(L) + ".csv");
+  for (auto& r : rows) f << r << "\n";
+  t.active = false;
+  t.done = true;
+}
+
+PlayerInput WorldScene::ttkInput() {
+  PlayerInput in{};
+  if (ttk_.idx < ttk_.cases.size() && ttk_.cases[ttk_.idx].kind == "surv") return in;  // survival: stand and take it
+  player->facing = "right";
+  in.attackPressed = true;
+  in.special = S().hero.mp >= player->ch->special.mpCost;  // skills whenever they are ready and MP allows
+  in.ultimate = S().ultGauge >= 100;
+  return in;
+}
+
+// ------------------------------------------------------------------ --bot (phase 9 co-op test)
+
+PlayerInput WorldScene::botInput() {
+  PlayerInput in{};
+  auto& s = S();
+  auto& bot = s.bot;
+  const WorldBossDef& eclipse = *worldBossDef("eclipse");
+  double siteX = eclipse.siteX * TS + TS / 2, siteY = eclipse.siteY * TS + TS / 2;
+  if (!bot.warped) {  // start beside the Eclipse Titan's site
+    bot.warped = true;
+    player->x = siteX + between(-160, 160), player->y = siteY + 240 + between(-40, 40);
+    camX_ = clampd(player->x - VIEW_W / 2.0, 0, world.width * TS - VIEW_W);
+    camY_ = clampd(player->y - 38 - VIEW_H / 2.0, 0, world.height * TS - VIEW_H);
+  }
+  if (!net_ || !net_->online()) return in;
+  // party: the lead invites everyone; the others accept
+  if (bot.lead && now >= bot.nextInvite && net_->party.members.size() < (size_t)coop::PARTY_MAX) {
+    bot.nextInvite = now + 2000;
+    for (auto& [id, g] : net_->ghosts)
+      if (!(net_->party.id && g.party == net_->party.id)) net_->invite(id);
+  }
+  for (auto [from, name] : std::map<std::string, std::string>(net_->invites)) net_->answerInvite(from, true);
+  for (auto [from, name] : std::map<std::string, std::string>(net_->tradeAsks)) net_->answerTrade(from, true);
+  if (net_->trade.open && net_->trade.myGold == 0) {  // the bot offers its first item (if it can) and 10 gold
+    json items = json::array();
+    if (!s.pack.empty() && A::tradeBlockFor(s.pack.front(), net_->trade.withLevel, net_->trade.withUid).empty())
+      items.push_back(itemToJson(s.pack.front()));
+    s.wallet["gold"] = std::max(s.wallet["gold"], 10);
+    net_->offer(items, 10);
+  }
+  // ...and confirms once the other side has offered something and the lock is over
+  if (net_->trade.open && !net_->trade.myConfirm && (!net_->trade.theirs.empty() || net_->trade.theirGold > 0) &&
+      NetClient::clockSec() > net_->trade.lockedUntil + 0.3 && now >= bot.nextInvite) {
+    bot.nextInvite = now + 1000;
+    net_->confirmTrade();
+  }
+  if (bot.lead && !bot.summoned && net_->party.members.size() >= (size_t)coop::PARTY_MAX && worldBosses_.empty()) {
+    bot.summoned = true;
+    std::printf("COOP party of %zu ready: summoning the Eclipse Titan\n", net_->party.members.size()), std::fflush(stdout);
+    net_->debugSummon("eclipse");
+  }
+  if (bot.defeatedAt > 0 && now - bot.defeatedAt > 6000) A::quitGame();
+  if (worldBosses_.empty()) return in;
+  auto& b = *worldBosses_.begin()->second;
+  // keep a fighting distance on the boss's row, facing it
+  bool ranged = stats["hasWeapon"] > 0 ? stats["weaponRanged"] > 0 : player->ch->rangedBasic;
+  double range = ranged ? 230 : 75;
+  double side = player->x < b.x ? -1 : 1;
+  double gx = b.x + side * range, gy = b.y - 30;
+  double dx = gx - player->x, dy = gy - player->y;
+  if (std::abs(dx) > 18) (dx > 0 ? in.right : in.left) = true;
+  if (std::abs(dy) > 14) (dy > 0 ? in.down : in.up) = true;
+  bool inPlace = std::abs(dx) < 40 && std::abs(dy) < 40;
+  if (inPlace) {
+    player->facing = side < 0 ? "right" : "left";
+    in.left = in.right = in.up = in.down = false;
+    in.attackPressed = true;
+    in.special = s.hero.mp >= player->ch->special.mpCost;
+    in.ultimate = s.ultGauge >= 100;
+  }
+  if (s.hero.hp < stats["maxHp"] * 0.45 && s.bag["potion"] > 0 && s.flaskHealLeft <= 0) A::useConsumable("potion");
+  return in;
 }
 
 }  // namespace hc

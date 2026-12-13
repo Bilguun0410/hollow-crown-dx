@@ -1,0 +1,1102 @@
+{
+ "_note": "Phase 5 equipment data (core systems doc). main stats: 'avg' stats (maxHp, maxMp, atk, matk, def, res) are a fraction of the average hero's stat at the item level; the rest are flat. Two-handed weapons fill the off-hand slot too.",
+ "slots": [
+  [
+   "mainhand",
+   "Main hand"
+  ],
+  [
+   "offhand",
+   "Off-hand"
+  ],
+  [
+   "head",
+   "Head"
+  ],
+  [
+   "body",
+   "Body"
+  ],
+  [
+   "hands",
+   "Hands"
+  ],
+  [
+   "feet",
+   "Feet"
+  ],
+  [
+   "amulet",
+   "Amulet"
+  ],
+  [
+   "ring",
+   "Ring"
+  ],
+  [
+   "relic",
+   "Relic"
+  ]
+ ],
+ "avgStats": [
+  "maxHp",
+  "maxMp",
+  "atk",
+  "matk",
+  "def",
+  "res"
+ ],
+ "rarities": [
+  {
+   "id": "common",
+   "name": "Common",
+   "color": "#e8e8e8",
+   "affixes": 0,
+   "base": 1.0,
+   "weight": 55
+  },
+  {
+   "id": "uncommon",
+   "name": "Uncommon",
+   "color": "#6fdc6f",
+   "affixes": 1,
+   "base": 1.0,
+   "weight": 28
+  },
+  {
+   "id": "rare",
+   "name": "Rare",
+   "color": "#5aa8ff",
+   "affixes": 2,
+   "base": 1.0,
+   "weight": 12
+  },
+  {
+   "id": "epic",
+   "name": "Epic",
+   "color": "#c07aff",
+   "affixes": 3,
+   "base": 1.05,
+   "weight": 4,
+   "from": "elite"
+  },
+  {
+   "id": "legendary",
+   "name": "Legendary",
+   "color": "#ff9a2a",
+   "affixes": 3,
+   "base": 1.1,
+   "weight": 1,
+   "from": "boss",
+   "minLevel": 20,
+   "unique": true
+  },
+  {
+   "id": "mythic",
+   "name": "Mythic",
+   "color": "#ff4a4a",
+   "affixes": 4,
+   "base": 1.15,
+   "weight": 0.3,
+   "from": "boss",
+   "minLevel": 60,
+   "unique": true
+  },
+  {
+   "id": "primordial",
+   "name": "Primordial",
+   "color": "#fff0c0",
+   "affixes": 4,
+   "base": 1.2,
+   "weight": 0.1,
+   "from": "boss",
+   "minLevel": 100,
+   "unique": true,
+   "topRoll": true
+  }
+ ],
+ "affixes": [
+  {
+   "stat": "atkPct",
+   "min": 0.04,
+   "max": 0.1,
+   "slots": [
+    "mainhand",
+    "hands",
+    "amulet",
+    "ring"
+   ]
+  },
+  {
+   "stat": "matkPct",
+   "min": 0.04,
+   "max": 0.1,
+   "slots": [
+    "mainhand",
+    "hands",
+    "amulet",
+    "ring"
+   ]
+  },
+  {
+   "stat": "elemDmg",
+   "min": 0.05,
+   "max": 0.15,
+   "slots": [
+    "mainhand",
+    "hands",
+    "amulet",
+    "ring"
+   ]
+  },
+  {
+   "stat": "pen",
+   "min": 0.03,
+   "max": 0.08,
+   "slots": [
+    "mainhand",
+    "hands",
+    "amulet",
+    "ring"
+   ]
+  },
+  {
+   "stat": "atkSpeed",
+   "min": 0.03,
+   "max": 0.08,
+   "slots": [
+    "mainhand",
+    "hands",
+    "amulet",
+    "ring"
+   ]
+  },
+  {
+   "stat": "critRate",
+   "min": 0.02,
+   "max": 0.06,
+   "slots": [
+    "mainhand",
+    "hands",
+    "amulet"
+   ]
+  },
+  {
+   "stat": "critDmg",
+   "min": 0.08,
+   "max": 0.25,
+   "slots": [
+    "mainhand",
+    "hands",
+    "amulet"
+   ]
+  },
+  {
+   "stat": "reactBonus",
+   "min": 0.05,
+   "max": 0.15,
+   "slots": [
+    "amulet",
+    "relic",
+    "offhand"
+   ]
+  },
+  {
+   "stat": "maxHp",
+   "min": 0.03,
+   "max": 0.08,
+   "avg": true,
+   "slots": [
+    "head",
+    "body",
+    "hands",
+    "feet",
+    "offhand",
+    "ring"
+   ]
+  },
+  {
+   "stat": "def",
+   "min": 0.04,
+   "max": 0.1,
+   "avg": true,
+   "slots": [
+    "head",
+    "body",
+    "hands",
+    "feet",
+    "offhand",
+    "ring"
+   ]
+  },
+  {
+   "stat": "res",
+   "min": 0.04,
+   "max": 0.1,
+   "avg": true,
+   "slots": [
+    "head",
+    "body",
+    "hands",
+    "feet",
+    "offhand",
+    "ring"
+   ]
+  },
+  {
+   "stat": "elemRes",
+   "min": 0.05,
+   "max": 0.15,
+   "slots": [
+    "head",
+    "body",
+    "hands",
+    "feet",
+    "offhand",
+    "ring"
+   ]
+  },
+  {
+   "stat": "block",
+   "min": 0.03,
+   "max": 0.08,
+   "slots": [
+    "offhand",
+    "body",
+    "feet"
+   ]
+  },
+  {
+   "stat": "dodge",
+   "min": 0.02,
+   "max": 0.05,
+   "slots": [
+    "offhand",
+    "body",
+    "feet"
+   ]
+  },
+  {
+   "stat": "barrierHeal",
+   "min": 0.05,
+   "max": 0.12,
+   "slots": [
+    "offhand",
+    "body",
+    "feet"
+   ]
+  },
+  {
+   "stat": "cdr",
+   "min": 0.03,
+   "max": 0.06,
+   "slots": [
+    "head",
+    "amulet",
+    "ring"
+   ]
+  },
+  {
+   "stat": "mpRegen",
+   "min": 1,
+   "max": 4,
+   "slots": [
+    "head",
+    "amulet",
+    "ring"
+   ]
+  },
+  {
+   "stat": "dropBoost",
+   "min": 0.05,
+   "max": 0.15,
+   "slots": [
+    "head",
+    "amulet",
+    "ring"
+   ]
+  },
+  {
+   "stat": "speed",
+   "min": 5,
+   "max": 15,
+   "slots": [
+    "feet"
+   ]
+  },
+  {
+   "stat": "stamina",
+   "min": 10,
+   "max": 25,
+   "slots": [
+    "feet"
+   ]
+  }
+ ],
+ "ringStats": [
+  "atk",
+  "matk",
+  "maxHp",
+  "def",
+  "res",
+  "critRate"
+ ],
+ "proficiency": {
+  "tank": {
+   "weapons": [
+    "sword",
+    "axe",
+    "hammer",
+    "spear",
+    "shield",
+    "tower_shield"
+   ],
+   "armor": "heavy"
+  },
+  "fighter": {
+   "weapons": [
+    "sword",
+    "greatsword",
+    "axe",
+    "dagger",
+    "knuckles",
+    "spear",
+    "bow",
+    "warbanner"
+   ],
+   "armor": "medium"
+  },
+  "caster": {
+   "weapons": [
+    "staff",
+    "wand",
+    "grimoire",
+    "focus_orb"
+   ],
+   "armor": "light"
+  },
+  "support": {
+   "weapons": [
+    "staff",
+    "wand",
+    "grimoire",
+    "holy_symbol",
+    "bow"
+   ],
+   "armor": "light"
+  }
+ },
+ "uniques": [
+  {
+   "id": "lifesteal",
+   "text": "Heals you for 3% of damage dealt",
+   "stats": {
+    "lifesteal": 0.03
+   }
+  },
+  {
+   "id": "executioner",
+   "text": "+75% damage to foes below 30% HP",
+   "flag": "executioner"
+  },
+  {
+   "id": "berserker",
+   "text": "Up to +60% damage as your HP falls",
+   "flag": "berserker"
+  },
+  {
+   "id": "fatalBlossom",
+   "text": "Crits burst onto nearby foes",
+   "flag": "fatalBlossom"
+  },
+  {
+   "id": "secondWind",
+   "text": "Once per life, a killing blow leaves 1 HP",
+   "flag": "secondWind"
+  },
+  {
+   "id": "thorns",
+   "text": "Returns 30% of contact damage",
+   "stats": {
+    "thorns": 0.3
+   }
+  }
+ ],
+ "sets": [
+  {
+   "id": "emberheart",
+   "name": "Emberheart",
+   "family": "elemental",
+   "element": "fire",
+   "two": "+10% Fire damage",
+   "four": "Fire auras last 50% longer and Fire reactions deal +20%"
+  },
+  {
+   "id": "tidecaller",
+   "name": "Tidecaller",
+   "family": "elemental",
+   "element": "water",
+   "two": "+10% Water damage",
+   "four": "Water auras last 50% longer and Water reactions deal +20%"
+  },
+  {
+   "id": "galeborn",
+   "name": "Galeborn",
+   "family": "elemental",
+   "element": "wind",
+   "two": "+10% Wind damage",
+   "four": "Wind auras last 50% longer and Wind reactions deal +20%"
+  },
+  {
+   "id": "stormcrown",
+   "name": "Stormcrown",
+   "family": "elemental",
+   "element": "lightning",
+   "two": "+10% Lightning damage",
+   "four": "Lightning auras last 50% longer and Lightning reactions deal +20%"
+  },
+  {
+   "id": "stonevein",
+   "name": "Stonevein",
+   "family": "elemental",
+   "element": "earth",
+   "two": "+10% Earth damage",
+   "four": "Earth auras last 50% longer and Earth reactions deal +20%"
+  },
+  {
+   "id": "dawnmantle",
+   "name": "Dawnmantle",
+   "family": "elemental",
+   "element": "light",
+   "two": "+10% Light damage",
+   "four": "Light auras last 50% longer and Light reactions deal +20%"
+  },
+  {
+   "id": "duskweave",
+   "name": "Duskweave",
+   "family": "elemental",
+   "element": "dark",
+   "two": "+10% Dark damage",
+   "four": "Dark auras last 50% longer and Dark reactions deal +20%"
+  },
+  {
+   "id": "aegis_wall",
+   "name": "Aegis of the Wall",
+   "family": "archetype",
+   "archetype": "shield-tank",
+   "two": "+8% Block chance",
+   "twoStats": {
+    "block": 0.08
+   },
+   "four": "A block grants a barrier of 10% Max HP"
+  },
+  {
+   "id": "edge_dusk",
+   "name": "Edge of Dusk",
+   "family": "archetype",
+   "archetype": "duelist",
+   "two": "+6% Crit chance",
+   "twoStats": {
+    "critRate": 0.06
+   },
+   "four": "The Edge meter fills 50% faster"
+  },
+  {
+   "id": "cinder_regalia",
+   "name": "Cinder Regalia",
+   "family": "archetype",
+   "archetype": "mage",
+   "two": "+10% Magic Attack",
+   "twoStats": {
+    "matkPct": 0.1
+   },
+   "four": "Overheat lasts 50% longer"
+  },
+  {
+   "id": "grace_vestments",
+   "name": "Vestments of Grace",
+   "family": "archetype",
+   "archetype": "cleric",
+   "two": "+10% healing and barriers",
+   "twoStats": {
+    "barrierHeal": 0.1
+   },
+   "four": "Mend also gives a barrier of 10% Max HP"
+  }
+ ],
+ "relics": [
+  {
+   "id": "bastion_core",
+   "job": "paladin",
+   "name": "Bastion Core",
+   "text": "Shield Bash keeps your shield up for 3 s"
+  },
+  {
+   "id": "dawn_core",
+   "job": "paladin",
+   "name": "Dawn Core",
+   "text": "Aegis of Dawn also heals 25% Max HP"
+  },
+  {
+   "id": "umbral_core",
+   "job": "shadowblade",
+   "name": "Umbral Core",
+   "text": "Shadow Bolt fires two bolts"
+  },
+  {
+   "id": "rend_core",
+   "job": "shadowblade",
+   "name": "Rend Core",
+   "text": "Rending Arc adds 30 to the Edge meter"
+  },
+  {
+   "id": "cinder_core",
+   "job": "pyromancer",
+   "name": "Cinder Core",
+   "text": "Fireball sets foes burning (0.8 over 4 s)"
+  },
+  {
+   "id": "comet_core",
+   "job": "pyromancer",
+   "name": "Comet Core",
+   "text": "Meteor drops 5 blasts"
+  },
+  {
+   "id": "halo_core",
+   "job": "priest",
+   "name": "Halo Core",
+   "text": "Mend heals 30% more"
+  },
+  {
+   "id": "choir_core",
+   "job": "priest",
+   "name": "Choir Core",
+   "text": "Holy Bolt heals you 1% Max HP on hit"
+  }
+ ],
+ "starter": {
+  "paladin": [
+   "sword",
+   "shield",
+   "plate"
+  ],
+  "shadowblade": [
+   "katana",
+   "coat"
+  ],
+  "pyromancer": [
+   "staff",
+   "robe"
+  ],
+  "priest": [
+   "wand",
+   "holy_symbol",
+   "robe"
+  ],
+  "_default": [
+   "sword",
+   "coat"
+  ]
+ },
+ "bases": [
+  {
+   "id": "sword",
+   "name": "Sword",
+   "slot": "mainhand",
+   "hands": 1,
+   "attribute": "might",
+   "basic": "arc",
+   "main": {
+    "atk": 0.4
+   },
+   "lock": "universal",
+   "icon": "sword",
+   "drops": true
+  },
+  {
+   "id": "greatsword",
+   "name": "Greatsword",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "might",
+   "basic": "wide",
+   "main": {
+    "atk": 0.58
+   },
+   "lock": "universal",
+   "icon": "greatsword",
+   "drops": true
+  },
+  {
+   "id": "axe",
+   "name": "Axe",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "might",
+   "basic": "wide",
+   "main": {
+    "atk": 0.56
+   },
+   "lock": "universal",
+   "icon": "axe",
+   "drops": true
+  },
+  {
+   "id": "hammer",
+   "name": "Hammer",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "might",
+   "basic": "wide",
+   "main": {
+    "atk": 0.6
+   },
+   "lock": "universal",
+   "icon": "hammer",
+   "drops": true
+  },
+  {
+   "id": "dagger",
+   "name": "Dagger",
+   "slot": "mainhand",
+   "hands": 1,
+   "attribute": "agility",
+   "basic": "stab",
+   "main": {
+    "atk": 0.32
+   },
+   "lock": "universal",
+   "icon": "dagger",
+   "drops": true,
+   "atkSpeed": 0.1
+  },
+  {
+   "id": "knuckles",
+   "name": "Knuckles",
+   "slot": "mainhand",
+   "hands": 1,
+   "attribute": "might",
+   "basic": "stab",
+   "main": {
+    "atk": 0.34
+   },
+   "lock": "universal",
+   "icon": "knuckles",
+   "drops": true,
+   "atkSpeed": 0.08
+  },
+  {
+   "id": "spear",
+   "name": "Spear",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "might",
+   "basic": "thrust",
+   "main": {
+    "atk": 0.54
+   },
+   "lock": "universal",
+   "icon": "spear",
+   "drops": true
+  },
+  {
+   "id": "katana",
+   "name": "Katana",
+   "slot": "mainhand",
+   "hands": 1,
+   "attribute": "precision",
+   "basic": "arc",
+   "main": {
+    "atk": 0.44
+   },
+   "lock": "archetype:duelist",
+   "icon": "katana",
+   "drops": true
+  },
+  {
+   "id": "bow",
+   "name": "Bow",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "precision",
+   "basic": "arrow",
+   "main": {
+    "atk": 0.5
+   },
+   "lock": "universal",
+   "icon": "bow",
+   "drops": true
+  },
+  {
+   "id": "launcher",
+   "name": "Launcher",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "precision",
+   "basic": "shell",
+   "main": {
+    "atk": 0.52
+   },
+   "lock": "archetype:artificer",
+   "icon": "launcher",
+   "drops": true
+  },
+  {
+   "id": "staff",
+   "name": "Staff",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "intellect",
+   "basic": "bolt",
+   "main": {
+    "matk": 0.58
+   },
+   "lock": "universal",
+   "icon": "staff",
+   "drops": true
+  },
+  {
+   "id": "wand",
+   "name": "Wand",
+   "slot": "mainhand",
+   "hands": 1,
+   "attribute": "intellect",
+   "basic": "bolt",
+   "main": {
+    "matk": 0.4
+   },
+   "lock": "universal",
+   "icon": "wand",
+   "drops": true,
+   "atkSpeed": 0.06
+  },
+  {
+   "id": "instrument",
+   "name": "Instrument",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "spirit",
+   "basic": "wave",
+   "main": {
+    "matk": 0.52
+   },
+   "lock": "archetype:bard",
+   "icon": "instrument",
+   "drops": true
+  },
+  {
+   "id": "scythe",
+   "name": "Scythe",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "intellect",
+   "basic": "wide",
+   "main": {
+    "matk": 0.56
+   },
+   "lock": "archetype:necromancer",
+   "icon": "scythe",
+   "drops": false
+  },
+  {
+   "id": "lance",
+   "name": "Lance",
+   "slot": "mainhand",
+   "hands": 2,
+   "attribute": "might",
+   "basic": "thrust",
+   "main": {
+    "atk": 0.58
+   },
+   "lock": "archetype:dragoon",
+   "icon": "lance",
+   "drops": false
+  },
+  {
+   "id": "talisman",
+   "name": "Talisman",
+   "slot": "mainhand",
+   "hands": 1,
+   "attribute": "intellect",
+   "basic": "bolt",
+   "main": {
+    "matk": 0.44
+   },
+   "lock": "archetype:onmyoji",
+   "icon": "talisman",
+   "drops": false
+  },
+  {
+   "id": "shield",
+   "name": "Shield",
+   "slot": "offhand",
+   "main": {
+    "def": 0.1,
+    "block": 0.1
+   },
+   "lock": "universal",
+   "icon": "shield"
+  },
+  {
+   "id": "tower_shield",
+   "name": "Tower Shield",
+   "slot": "offhand",
+   "main": {
+    "def": 0.18,
+    "block": 0.15
+   },
+   "lock": "class:tank",
+   "icon": "tower_shield"
+  },
+  {
+   "id": "focus_orb",
+   "name": "Focus Orb",
+   "slot": "offhand",
+   "main": {
+    "matk": 0.12,
+    "maxMp": 0.1
+   },
+   "lock": "class:caster",
+   "icon": "focus_orb"
+  },
+  {
+   "id": "grimoire",
+   "name": "Grimoire",
+   "slot": "offhand",
+   "main": {
+    "matk": 0.08,
+    "maxMp": 0.15
+   },
+   "lock": "universal",
+   "icon": "grimoire"
+  },
+  {
+   "id": "quiver",
+   "name": "Quiver",
+   "slot": "offhand",
+   "main": {
+    "atk": 0.08,
+    "critRate": 0.03
+   },
+   "lock": "universal",
+   "icon": "quiver"
+  },
+  {
+   "id": "holy_symbol",
+   "name": "Holy Symbol",
+   "slot": "offhand",
+   "main": {
+    "matk": 0.08,
+    "barrierHeal": 0.1
+   },
+   "lock": "class:support",
+   "icon": "holy_symbol"
+  },
+  {
+   "id": "warbanner",
+   "name": "Warbanner",
+   "slot": "offhand",
+   "main": {
+    "atk": 0.1,
+    "maxHp": 0.04
+   },
+   "lock": "class:fighter",
+   "icon": "warbanner"
+  },
+  {
+   "id": "helm",
+   "name": "Helm",
+   "slot": "head",
+   "weight": "heavy",
+   "main": {
+    "maxHp": 0.05,
+    "def": 0.08
+   },
+   "lock": "universal",
+   "icon": "helm_heavy"
+  },
+  {
+   "id": "hood",
+   "name": "Hood",
+   "slot": "head",
+   "weight": "medium",
+   "main": {
+    "maxHp": 0.04,
+    "def": 0.05,
+    "dodge": 0.01
+   },
+   "lock": "universal",
+   "icon": "hood_medium"
+  },
+  {
+   "id": "circlet",
+   "name": "Circlet",
+   "slot": "head",
+   "weight": "light",
+   "main": {
+    "maxHp": 0.03,
+    "res": 0.08,
+    "maxMp": 0.05
+   },
+   "lock": "universal",
+   "icon": "circlet_light"
+  },
+  {
+   "id": "plate",
+   "name": "Plate Armor",
+   "slot": "body",
+   "weight": "heavy",
+   "main": {
+    "maxHp": 0.12,
+    "def": 0.25
+   },
+   "lock": "universal",
+   "icon": "plate_heavy"
+  },
+  {
+   "id": "coat",
+   "name": "Coat",
+   "slot": "body",
+   "weight": "medium",
+   "main": {
+    "maxHp": 0.1,
+    "def": 0.15,
+    "dodge": 0.02
+   },
+   "lock": "universal",
+   "icon": "coat_medium"
+  },
+  {
+   "id": "robe",
+   "name": "Robe",
+   "slot": "body",
+   "weight": "light",
+   "main": {
+    "maxHp": 0.08,
+    "res": 0.22,
+    "maxMp": 0.08
+   },
+   "lock": "universal",
+   "icon": "robe_light"
+  },
+  {
+   "id": "gauntlets",
+   "name": "Gauntlets",
+   "slot": "hands",
+   "weight": "heavy",
+   "main": {
+    "def": 0.05,
+    "atkSpeed": 0.03
+   },
+   "lock": "universal",
+   "icon": "gauntlets_heavy"
+  },
+  {
+   "id": "gloves",
+   "name": "Gloves",
+   "slot": "hands",
+   "weight": "medium",
+   "main": {
+    "atkSpeed": 0.04,
+    "critRate": 0.02
+   },
+   "lock": "universal",
+   "icon": "gloves_medium"
+  },
+  {
+   "id": "bracers",
+   "name": "Bracers",
+   "slot": "hands",
+   "weight": "light",
+   "main": {
+    "atkSpeed": 0.03,
+    "matk": 0.05
+   },
+   "lock": "universal",
+   "icon": "bracers_light"
+  },
+  {
+   "id": "greaves",
+   "name": "Greaves",
+   "slot": "feet",
+   "weight": "heavy",
+   "main": {
+    "def": 0.05,
+    "speed": 6
+   },
+   "lock": "universal",
+   "icon": "greaves_heavy"
+  },
+  {
+   "id": "boots",
+   "name": "Boots",
+   "slot": "feet",
+   "weight": "medium",
+   "main": {
+    "dodge": 0.02,
+    "speed": 10,
+    "stamina": 10
+   },
+   "lock": "universal",
+   "icon": "boots_medium"
+  },
+  {
+   "id": "sandals",
+   "name": "Sandals",
+   "slot": "feet",
+   "weight": "light",
+   "main": {
+    "speed": 10,
+    "maxMp": 0.04
+   },
+   "lock": "universal",
+   "icon": "sandals_light"
+  },
+  {
+   "id": "amulet",
+   "name": "Amulet",
+   "slot": "amulet",
+   "main": {
+    "critDmg": 0.15
+   },
+   "lock": "universal",
+   "icon": "amulet"
+  },
+  {
+   "id": "pendant",
+   "name": "Pendant",
+   "slot": "amulet",
+   "main": {
+    "reactBonus": 0.08
+   },
+   "lock": "universal",
+   "icon": "pendant"
+  },
+  {
+   "id": "ring",
+   "name": "Ring",
+   "slot": "ring",
+   "main": {},
+   "lock": "universal",
+   "icon": "ring"
+  },
+  {
+   "id": "ring_gem",
+   "name": "Gem Ring",
+   "slot": "ring",
+   "main": {},
+   "lock": "universal",
+   "icon": "ring_gem"
+  },
+  {
+   "id": "relic",
+   "name": "Job Core",
+   "slot": "relic",
+   "main": {
+    "maxHp": 0.03
+   },
+   "lock": "job",
+   "icon": "relic_job_core"
+  }
+ ]
+}

@@ -5,6 +5,8 @@
 #include "common/server_core.hpp"
 #include "game/entities.hpp"
 #include "game/state.hpp"
+#include "game/progression.hpp"
+#include "raylib.h"
 
 namespace hc {
 
@@ -12,6 +14,8 @@ using net::json;
 
 NetClient::NetClient() = default;
 NetClient::~NetClient() { disconnect(); }
+
+double NetClient::clockSec() { return GetTime(); }
 
 void NetClient::connect(const std::string& address) {
   disconnect();
@@ -50,6 +54,9 @@ void NetClient::disconnect() {
   }
   conn_.close();
   ghosts.clear();
+  party = PartyView{};
+  invites.clear(), tradeAsks.clear();
+  trade = TradeView{};
   id_.clear();
   lastMsg_.clear();
   if (server_) {
@@ -104,6 +111,27 @@ void NetClient::upsert(const json& p) {
   g.name = p.value("name", std::string("Wanderer"));
   g.level = p.value("level", 1);
   g.characterId = p.value("characterId", std::string(DEFAULT_CHARACTER));
+  g.cls = p.value("cls", std::string());
+  g.party = p.value("party", 0);
+  g.hp = p.value("hp", 0.0), g.maxHp = p.value("maxHp", 0.0);
+  // keep the party HUD live between party:update messages
+  for (auto& m : party.members)
+    if (m.id == id) m.hp = g.hp, m.maxHp = g.maxHp, m.level = g.level, m.dead = g.dead;
+}
+
+void NetClient::send(const json& msg) {
+  if (!online()) return;
+  conn_.send(msg);
+  conn_.flush();
+}
+
+void NetClient::answerInvite(const std::string& from, bool yes) {
+  invites.erase(from);
+  send({{"t", yes ? "party:accept" : "party:decline"}, {"from", from}});
+}
+void NetClient::answerTrade(const std::string& from, bool yes) {
+  tradeAsks.erase(from);
+  send({{"t", yes ? "trade:accept" : "trade:decline"}, {"from", from}});
 }
 
 void NetClient::poll(const WorldBossHandler& onWorldBoss) {
@@ -123,6 +151,48 @@ void NetClient::poll(const WorldBossHandler& onWorldBoss) {
       ghosts.erase(m.value("id", ""));
     } else if (t.rfind("wb:", 0) == 0) {
       if (onWorldBoss) onWorldBoss(t.substr(3), m);
+    } else if (t == "notice") {
+      A::toast(m.value("text", ""));
+    } else if (t == "party:invited") {
+      invites[m.value("from", "")] = m.value("name", "");
+      A::toast(m.value("name", "") + " invites you to a party", "info", "", "P · Party & trade");
+    } else if (t == "party:update") {
+      party = PartyView{};
+      party.id = m.value("party", 0);
+      party.leader = m.value("leader", "");
+      if (m.contains("members"))
+        for (auto& x : m["members"])
+          party.members.push_back({x.value("id", ""), x.value("name", ""), x.value("cls", ""), x.value("characterId", ""),
+                                   x.value("level", 1), x.value("hp", 0.0), x.value("maxHp", 0.0), x.value("dead", false)});
+      if (S().dev) std::printf("COOP party %d members %zu\n", party.id, party.members.size()), std::fflush(stdout);
+    } else if (t == "trade:requested") {
+      tradeAsks[m.value("from", "")] = m.value("name", "");
+      A::toast(m.value("name", "") + " wants to trade", "info", "", "P · Party & trade");
+    } else if (t == "trade:open") {
+      trade = TradeView{};
+      trade.open = true;
+      trade.with = m.value("with", ""), trade.withName = m.value("name", ""), trade.withUid = m.value("withUid", "");
+      trade.withLevel = m.value("withLevel", 1);
+      if (onTradeOpen) onTradeOpen();
+    } else if (t == "trade:state") {
+      auto side = [](const json& s, json& items, int& gold, bool& ok) {
+        items = s.value("items", json::array()), gold = s.value("gold", 0), ok = s.value("confirmed", false);
+      };
+      side(m.value("mine", json::object()), trade.mine, trade.myGold, trade.myConfirm);
+      side(m.value("theirs", json::object()), trade.theirs, trade.theirGold, trade.theirConfirm);
+      trade.lockedUntil = clockSec() + m.value("lockedMs", 0) / 1000.0;
+    } else if (t == "trade:refused") {
+      trade.note = m.value("reason", "");
+      A::toast("Trade: " + trade.note);
+      if (S().dev) std::printf("COOP trade refused: %s\n", trade.note.c_str()), std::fflush(stdout);
+    } else if (t == "trade:closed") {
+      trade.open = false;
+      A::toast("Trade closed", "info", "", m.value("reason", ""));
+      if (S().dev) std::printf("COOP trade closed: %s\n", m.value("reason", "").c_str()), std::fflush(stdout);
+    } else if (t == "trade:done") {
+      trade.open = false;
+      A::applyTrade(m.value("gave", json::array()), m.value("gaveGold", 0), m.value("got", json::array()), m.value("gotGold", 0));
+      if (S().dev) std::printf("COOP trade done: gave %zu got %zu\n", m.value("gave", json::array()).size(), m.value("got", json::array()).size()), std::fflush(stdout);
     }
   }
   conn_.flush();
@@ -152,7 +222,11 @@ void NetClient::update(double now, double dtMs, const Player& p, const GameState
               {"dead", p.mode == "dead"},
               {"name", s.hero.name},
               {"level", s.hero.level},
-              {"characterId", p.ch->id}};
+              {"characterId", p.ch->id},
+              {"uid", A::accountId()},
+              {"hp", std::lround(s.hero.hp)},
+              {"maxHp", std::lround(A::getStats(s)["maxHp"])},
+              {"cls", jobClass(s.hero.build.mainJob)}};
   std::string key = msg.dump();
   if (key != lastMsg_) {
     conn_.send(msg);
@@ -161,9 +235,9 @@ void NetClient::update(double now, double dtMs, const Player& p, const GameState
   }
 }
 
-void NetClient::hitWorldBoss(const std::string& id, double dmg) {
+void NetClient::hitWorldBoss(const std::string& id, double dmg, double threatMul) {
   if (!online()) return;
-  conn_.send({{"t", "wb:hit"}, {"id", id}, {"dmg", dmg}});
+  conn_.send({{"t", "wb:hit"}, {"id", id}, {"dmg", dmg}, {"threat", threatMul}});
   conn_.flush();
 }
 

@@ -1,6 +1,8 @@
 // Widgets, HUD, toasts and hotkeys.
 #include "game/ui.hpp"
 
+#include "game/elements.hpp"
+
 #include <cctype>
 #include <cstdio>
 #include <algorithm>
@@ -306,15 +308,58 @@ void hud(NetClient* net, const WorldScene* scene) {
   double stam = s.stamina < 0 ? st["stamina"] : std::min(s.stamina, st["stamina"]);
   bar("stamina", {ix, by + 44, iw, 6}, stam, st["stamina"], "", false);
   bar("exp", {ix, by + 54, iw, 8}, maxed ? 1 : hero.exp, maxed ? 1 : A::expToNext(hero.level), "", false);
+  if (hero.barrier > 0) {  // barrier: a pale shell over the HP bar
+    float bw = (float)(iw * std::min(1.0, hero.barrier / st["maxHp"]));
+    DrawRectangleRec({ix, by, bw, 18}, Color{170, 220, 255, 110});
+    DrawRectangleLinesEx({ix, by, bw, 18}, 1, Color{200, 235, 255, 220});
+  }
+  // ---- Archetype meter (under the hero card)
+  if (const MeterDef* m = A::heroMeter()) {
+    Rectangle mr{card.x, card.y + card.height + 4, card.width, 18};
+    panel(mr);
+    bool hot = A::overheated();
+    float fill = (float)(std::clamp(s.meter, 0.0, 100.0) / 100.0);
+    Rectangle in{mr.x + 90, mr.y + 5, mr.width - 98, 8};
+    DrawRectangleRec(in, rgb(0x0a0c10));
+    DrawRectangleRec({in.x, in.y, in.width * (hot ? 1 : fill), in.height}, hot ? rgb(0xff5a3a) : rgb(m->color));
+    drawText(hot ? "OVERHEAT" : m->name, mr.x + 8, mr.y + 2, {FontKind::Pixel, 11, hot ? rgb(0xff8a5a) : rgb(m->color)});
+  }
+  // Hero statuses and buffs (phase 4)
+  {
+    static const std::pair<const char*, const char*> ICONS[] = {
+        {"burn", "assets/icons/st_burn.png"},     {"chill", "assets/icons/st_chill.png"},
+        {"slow", "assets/icons/st_slow.png"},     {"weaken", "assets/icons/st_weaken.png"},
+        {"haste", "assets/icons/buff_haste.png"}, {"attackup", "assets/icons/buff_attack_up.png"}};
+    float ix = card.x, iy = card.y + card.height + 26;
+    for (auto& [id, path] : ICONS) {
+      if (!A::heroHas(id)) continue;
+      const Texture2D& tex = assets::tex(path);
+      DrawTexturePro(tex, {0, 0, (float)tex.width, (float)tex.height}, {ix, iy, 22, 22}, {0, 0}, 0, WHITE);
+      ix += 25;
+    }
+  }
+
+  // ---- party (phase 9): the other members under the hero card
+  if (net && net->party.members.size() > 1) {
+    float py = card.y + card.height + 54;
+    for (auto& m : net->party.members) {
+      if (m.id == net->myId()) continue;
+      Rectangle pr{card.x, py, 220, 34};
+      panel(pr);
+      drawText(m.name + " · Lv. " + std::to_string(m.level), pr.x + 8, pr.y + 2, {FontKind::Body, 17, m.dead ? col::hp : col::text});
+      bar("hp", {pr.x + 8, pr.y + 22, pr.width - 16, 7}, m.dead ? 0 : m.hp, std::max(1.0, m.maxHp), "", false);
+      py += 38;
+    }
+  }
 
   // ---- wallet (top right)
   {
     TextStyle cs{FontKind::Body, 24, col::text};
-    float w1 = 24 + 6 + measureText(thousands(s.wallet["gems"]), cs).x;
+    float w1 = 24 + 6 + measureText(thousands(s.wallet["gold"]), cs).x;
     float w2 = 24 + 6 + measureText(thousands(s.wallet["shards"]), cs).x;
     Rectangle r{W - 14 - (w1 + 16 + w2 + 28), 14, w1 + 16 + w2 + 28, 42};
     panel(r);
-    currency(r.x + 14, r.y + 9, "gems", s.wallet["gems"]);
+    currency(r.x + 14, r.y + 9, "gold", s.wallet["gold"]);
     currency(r.x + 14 + w1 + 16, r.y + 9, "shards", s.wallet["shards"]);
   }
 
@@ -346,6 +391,26 @@ void hud(NetClient* net, const WorldScene* scene) {
     char line[96];
     std::snprintf(line, sizeof line, "Slays %d · Damage %s · Slay bonus ×%.2f", r.kills, thousands((int)r.damage).c_str(), r.slayMult);
     drawText(line, pr.x + 14, pr.y + 64, {FontKind::Body, 18, col::silver});
+  } else if (s.rift) {
+    const RiftHud& r = *s.rift;
+    Color ec = rgb(elementColor(elementFromId(r.element)));
+    float pw = std::max(320.f, std::min(bossW, 400.f)), ph = 86;
+    Rectangle pr{bossX - pw / 2, bossY - 2, pw, ph};
+    panel(pr);
+    DrawRectangleRec({pr.x + 4, pr.y + 4, pr.width - 8, 3}, ec);
+    drawText("RIFT · TIER " + std::to_string(r.tier) + " · " + upperCase(elementName(elementFromId(r.element))), pr.x + 14, pr.y + 13,
+             {FontKind::Pixel, 12, ec});
+    int secs = (int)std::ceil(r.msLeft / 1000);
+    char clock[16];
+    std::snprintf(clock, sizeof clock, "%d:%02d", secs / 60, secs % 60);
+    drawText(clock, pr.x + pw - 14, pr.y + 9, {FontKind::Pixel, 22, secs <= 20 ? col::hpHi : WHITE, Align::Right, 0, 2});
+    Rectangle bar{pr.x + 14, pr.y + 40, pw - 28, 16};
+    DrawRectangleRec(bar, rgb(0x0b0d12));
+    double f = r.guardian ? r.guardianHp / std::max(1.0, r.guardianMax) : (double)r.kills / std::max(1, r.goal);
+    DrawRectangleRec({bar.x, bar.y, (float)(bar.width * std::clamp(f, 0.0, 1.0)), bar.height}, r.guardian ? rgb(0xff8a3a) : ec);
+    DrawRectangleLinesEx(bar, 1, col::line);
+    std::string line = r.guardian ? "Rift Guardian" : "Slain " + std::to_string(r.kills) + " / " + std::to_string(r.goal) + " · then the Guardian";
+    drawText(line, pr.x + 14, pr.y + 60, {FontKind::Body, 18, col::silver});
   } else if (s.boss) {
     std::string tier = s.boss->tier > 0 ? " · Empowered ★" + std::to_string(s.boss->tier) : "";
     bossBar(bossX, bossY, bossW, s.boss->name, s.boss->title, tier, rgb(0xffb020), "boss", s.boss->hp, s.boss->maxHp, rgb(0xe6d2ff));
@@ -353,6 +418,33 @@ void hud(NetClient* net, const WorldScene* scene) {
     const auto& wb = *s.worldBoss;
     bossBar(bossX, bossY, bossW, wb.name, wb.title + " · ", wb.shield ? "Bond Shield: strike together!" : "Shield broken!",
             wb.shield ? rgb(0x9ff8ff) : rgb(0xffb0b8), wb.shield ? "shielded" : "boss", wb.hp, wb.maxHp, rgb(0xffb0b8));
+  }
+
+  // ---- balance arena meter (phase 10)
+  if (s.arena) {
+    const ArenaHud& a = *s.arena;
+    float pw = 360, ph = a.strikers ? 132 : 92;
+    Rectangle pr{bossX - pw / 2, bossY - 2, pw, ph};
+    panel(pr);
+    DrawRectangleRec({pr.x + 4, pr.y + 4, pr.width - 8, 3}, rgb(0x9fd0ff));
+    drawText("BALANCE ARENA · " + upperCase(a.cls), pr.x + 14, pr.y + 13, {FontKind::Pixel, 12, rgb(0x9fd0ff)});
+    char buf[128];
+    double pctD = a.target > 0 ? a.dps10 / a.target * 100 : 0;
+    std::snprintf(buf, sizeof buf, "%s DPS", thousands((int)a.dps10).c_str());
+    drawText(buf, pr.x + 14, pr.y + 30, {FontKind::Body, 28, col::expHi, Align::Left, 0, 2});
+    Color pc = a.dps10 <= 0 ? col::muted : std::abs(pctD - 100) <= 10 ? col::good : pctD > 100 ? col::expHi : col::hpHi;
+    std::snprintf(buf, sizeof buf, "%d%% of target", (int)std::lround(pctD));
+    drawText(buf, pr.x + pw - 14, pr.y + 36, {FontKind::Body, 20, pc, Align::Right});
+    std::snprintf(buf, sizeof buf, "Target %s · total %s in %.0f s", thousands((int)a.target).c_str(), thousands((int)a.total).c_str(), a.secs);
+    drawText(buf, pr.x + 14, pr.y + 64, {FontKind::Body, 18, col::silver});
+    if (a.strikers) {
+      double pctS = a.survTarget > 0 ? a.timeToDie / a.survTarget * 100 : 0;
+      std::snprintf(buf, sizeof buf, "Taken %s/s · lasts %.1f s (target %.1f s)", thousands((int)a.takenPerSec).c_str(), a.timeToDie,
+                    a.survTarget);
+      drawText(buf, pr.x + 14, pr.y + 88, {FontKind::Body, 18, col::text});
+      std::snprintf(buf, sizeof buf, "Survival %d%% of target", (int)std::lround(pctS));
+      drawText(buf, pr.x + 14, pr.y + 108, {FontKind::Body, 18, std::abs(pctS - 100) <= 10 ? col::good : col::hpHi});
+    }
   }
 
   // ---- region banner (3 s: rise in, hold, fade)
@@ -395,7 +487,8 @@ void hud(NetClient* net, const WorldScene* scene) {
     return it == s.cooldowns.end() ? nullptr : &it->second;
   };
   float charge = (float)s.chargeLevel;
-  slot({sx, sy, slotW, slotW}, "J", assets::tex(ch.art.weapon), nullptr, false, charge >= 1 ? "MAX" : "", 0, false, nullptr,
+  const ItemInst* wpn = A::wornIn("mainhand");
+  slot({sx, sy, slotW, slotW}, "J", assets::tex(wpn ? "assets/items/icons/" + wpn->def().icon + ".png" : ch.art.weapon), nullptr, false, charge >= 1 ? "MAX" : "", 0, false, nullptr,
        charge, col::expHi, charge >= 1);
   sx += slotW + gap;
   slot({sx, sy, slotW, slotW}, "K", assets::tex(special.icon), cd("special"), hero.mp < special.mpCost,
@@ -408,14 +501,18 @@ void hud(NetClient* net, const WorldScene* scene) {
   sx += slotW + gap;
   bool ultReady = s.ultGauge >= 100;
   slot({sx, sy, slotW, slotW}, "U", assets::tex(ch.ult.icon), cd("ult"), !ultReady, ultReady ? "" : std::to_string((int)s.ultGauge) + "%",
-       0, false, nullptr, (float)(s.ultGauge / 100), ch.special.type == "bolt" ? rgb(0xb070ff) : rgb(0xff5a6a), ultReady);
+       0, false, nullptr, (float)(s.ultGauge / 100), rgb(ch.boltTint), ultReady);
   sx += slotW + gap;
   DrawRectangle((int)(sx + 2), (int)sy, 2, (int)slotW, col::line);
   sx += 10;
   for (const auto& con : CONSUMABLES) {
     int n = s.bag[con.id];
     std::string id = con.id;
-    slot({sx, sy, slotW, slotW}, con.hotkey, assets::tex(con.icon), nullptr, n <= 0, "", n, true, [id] { A::useConsumable(id); });
+    // clickable only with no window open (a window over the hotbar gets the click)
+    bool clickable = s.overlay == Overlay::None;
+    std::function<void()> use = nullptr;
+    if (clickable) use = [id] { A::useConsumable(id); };
+    slot({sx, sy, slotW, slotW}, con.hotkey, assets::tex(con.icon), nullptr, n <= 0, "", n, true, use);
     sx += slotW + gap;
   }
 
@@ -517,6 +614,11 @@ void hotkeys() {
     if (key == KEY_TAB || key == KEY_I) {
       if (s.overlay == Overlay::Menu) A::closeOverlay();
       else if (s.overlay == Overlay::None) A::openOverlay(Overlay::Menu);
+      continue;
+    }
+    if (key == KEY_P && (s.overlay == Overlay::None || s.overlay == Overlay::Social)) {  // party & trade
+      if (s.overlay == Overlay::Social) A::closeOverlay();
+      else A::openOverlay(Overlay::Social);
       continue;
     }
     if (key == KEY_N && s.overlay == Overlay::None) {

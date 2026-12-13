@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "raylib.h"
+#include "game/look.hpp"
 #include "game/assets.hpp"
 
 namespace hc {
@@ -41,7 +42,8 @@ Frame& F();
 /** Screen-level choices the title screen hands back to main. */
 struct TitleChoice {
   enum Kind { None, NewGame, Continue } kind = None;
-  std::string name, characterId;
+  std::string name, characterId, mainJob;
+  Look look;
   enum class Online { Solo, Join, Host } online = Online::Solo;
   std::string address;
 };
@@ -75,6 +77,13 @@ void toasts();
 TitleChoice titleScreen(NetClient* net);
 void menu();
 void shop();
+void forge();
+/** Full-screen reveal of a discovered job. */
+void reveal();
+/** P: party and trade requests (online). */
+void social(NetClient* net);
+/** The trade window (opens when both sides accept). */
+void tradeWindow(NetClient* net);
 void perkPicker();
 void gameOver();
 void victory();

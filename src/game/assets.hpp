@@ -23,6 +23,8 @@ const Texture2D& tex(const std::string& path);
 /** Generated sprite strip by name ("slime_green", "orb", ...). */
 const Texture2D& sprite(const std::string& name);
 Shader& fillShader();  // draws a texture's shape in a flat colour (hit flash)
+/** Registers a texture made at runtime under `key` (unloads one already there). Pixel-art filtering. */
+void put(const std::string& key, Texture2D t);
 
 }  // namespace assets
 

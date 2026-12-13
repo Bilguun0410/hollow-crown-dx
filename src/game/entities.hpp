@@ -49,10 +49,49 @@ struct Enemy : Actor, std::enable_shared_from_this<Enemy> {
   double flashUntil = 0;
   std::optional<uint32_t> tint;
   double shadowSX = 1, shadowSY = 1, shakeX = 0;
+  // Poise and Break: hits fill poise; full -> broken (stunned, +30% damage taken).
+  double poise = 0, lastPoiseHit = 0, brokenUntil = 0;
+  bool broken(double now) const { return now < brokenUntil; }
+  /** Poise after its decay (it drains 30%/s once 2 s pass without a hit). */
+  double poiseNow(double now) const;
+  /** Adds poise damage; returns true when this breaks the enemy. */
+  bool addPoise(double amount, double now);
+  // Elements and statuses (phase 4)
+  int aura = -1;  // El, -1: none
+  double auraUntil = 0, reactReadyAt = 0, twilightReadyAt = 0;
+  std::map<std::string, double> statusUntil;  // burn | chill | freeze | shock | slow | root | stun | blind | weaken | break | curse
+  double slowPct = 0, defDownPct = 0, resDownPct = 0;
+  int frostStacks = 0;
+  double frostUntil = 0;
+  struct Dot { double perTick, until, next; uint32_t color; int element; };
+  std::vector<Dot> dots;
+  // Phase 7: size, Elite affixes (shield, rage, speed) and role-sheet animation
+  double scale = 1;
+  double shield = 0, shieldMax = 0, lastHitAt = -1e9;
+  std::string clip = "idle";  // role sheets: idle | move | telegraph | attack | hurt
+  double clipUntil = 0;       // attack/hurt clips play until this time
+  bool faceLeft = false;
+  bool hasAffix(const std::string& a) const;
+  /** Enraged Elites hit harder below half HP. */
+  double atkMul() const;
+  /** Hasted (and enraged) Elites move faster; cdMul: their action cooldowns. */
+  double speedMul() const;
+  double cdMul() const { return hasAffix("hasted") ? 0.7 : 1; }
+  bool roleSheet() const { return texName.rfind("role:", 0) == 0; }
+  // Bosses: control statuses fill build-up bars instead of landing at once.
+  std::map<std::string, double> buildup, buildupHardUntil;
+  bool has(const std::string& status, double now) const {
+    auto it = statusUntil.find(status);
+    return it != statusUntil.end() && now < it->second;
+  }
+  /** Frozen, stunned or rooted: no moving (frozen and stunned: no attacking either). */
+  bool held(double now) const { return has("freeze", now) || has("stun", now) || has("root", now); }
+  bool disabled(double now) const { return has("freeze", now) || has("stun", now); }
+  int auraNow(double now) const { return now < auraUntil ? aura : -1; }
 
   Enemy(WorldScene& scene, double x, double y, const MonsterDef& def);
-  virtual double displayW() const { return sd.w * ART_SCALE; }
-  virtual double displayH() const { return sd.h * ART_SCALE; }
+  virtual double displayW() const;
+  virtual double displayH() const;
   /** Sprite bounds (Phaser getBounds). */
   RectF bounds() const { return {x - displayW() / 2, y - displayH(), displayW(), displayH()}; }
   virtual double vulnerability(double now) const { return 1; }
@@ -73,10 +112,20 @@ struct Monster : Enemy {
   std::string type, zone;
   double nextThink = 0, hopUntil = 0, nextShot = 0, phase = 0;
   double wanderX = 0, wanderY = 0;
+  // role AI (phase 7): one pending action that resolves when its wind-up ends
+  std::string pending;
+  double actAt = 0, windupEnd = 0, dashUntil = 0, retreatUntil = 0, aimX = 0, aimY = 0;
+  std::weak_ptr<FxRing> ring;
+  std::vector<std::weak_ptr<Enemy>> minions;
 
   Monster(WorldScene& scene, double x, double y, const std::string& type, const std::string& zone);
+  Monster(WorldScene& scene, double x, double y, const std::string& type, const std::string& zone, const MonsterDef& def);
   void think(WorldScene& w, double now) override;
   void pickWander(double moveChance);
+  /** Role behaviour; false if this monster has no role AI (old types keep theirs). */
+  bool roleThink(WorldScene& w, double now, double d, double angle, bool aggro);
+  void windup(WorldScene& w, const std::string& action, double ms, double ringRadius = 0);
+  void keepRange(double angle, double d, double nearD, double farD, double speed);
 };
 
 /**
@@ -119,6 +168,10 @@ struct Boss : Enemy {
   bool takeHit(WorldScene& w, double amount, double fromX, double fromY, double knock) override;
   uint32_t currentTint() const override;
   void enrage(WorldScene& w);
+  int phase = 1;  // 1, 2 below 66% HP, 3 (enraged) below 33%
+  void enterPhase(WorldScene& w, int n);
+  /** Pause between attacks shrinks each phase. */
+  double tempo() const { return phase >= 3 ? 0.7 : phase == 2 ? 0.85 : 1; }
   void think(WorldScene& w, double now) override;
   void clampToArena();
   /** Runs fn after ms unless the boss died or was removed meanwhile. */
@@ -139,6 +192,12 @@ struct Boss : Enemy {
 struct Projectile {
   std::string tex;
   double x, y, vx, vy, atk = 0, power = 1, rotation = 0, scale = 1;
+  int level = 0;  // enemy shots: the shooter's level
+  int element = -1;
+  double burn = 0, healPct = 0;  // Relic effects on hero bolts (Cinder Core, Choir Core)
+  bool physical = false;         // arrows and shells: Attack instead of Magic Attack
+  std::string status;            // enemy shots: a status the hit puts on the hero
+  double radius = 0;  // hero bolts: > 0 bursts on impact (Fireball)
   bool spin = false, trail = false;
   std::optional<uint32_t> tint;
   uint32_t color = 0xffffff;
@@ -153,8 +212,9 @@ struct Projectile {
 
 /** Gems, hearts, potions, shards and gear lying on the ground. */
 struct Pickup : Actor {
-  std::string kind, texPath, itemId;  // kind: gem | heart | potion | ether | shard | item
+  std::string kind, texPath, itemId;  // kind: gem | heart | potion | ether | shard | item | gear
   int value = 1;
+  std::optional<ItemInst> gear;  // kind "gear": a rolled item (phase 5)
   double scale = 1, spawnedAt = 0, expiresAt = 0;
   const Texture2D* t = nullptr;
   void draw() const;
@@ -208,6 +268,7 @@ struct Player : Actor {
   double dashX = 0, dashY = 1;
   double stamina = 100;
   bool exhausted = false, sprinting = false, secondWindUsed = false;
+  double dashDodgeCountedUntil = 0;  // phase 8: one Dragoon count per dash
   double lastSprintAt = 0, nextStaminaPush = 0, nextDust = 0;
   int slashCount = 0;
   // hold-attack charge
@@ -217,11 +278,19 @@ struct Player : Actor {
   double freeSprintUntil = 0, nextRecallFx = 0;
   double readyRecall = 0, readyUlt = 0;
   double ultFxUntil = 0;  // while the ultimate plays out its hits don't refill the gauge
+  double shieldUntil = 0;  // Shield Bash: blocks every hit until then
+  double nextBurn = 0;
+  double swingStart = 0, swingEnd = 0, drawNow = 0;  // held weapon animation
+  void drawHeld(bool front) const;
+  void castBasic(WorldScene& w, double now);
+  void castFan(WorldScene& w, double now);
+  void addBarrier(double amount);
   // taps pressed mid-swing are buffered briefly so they still go off
   double slashQueuedUntil = 0, ultQueuedUntil = 0, recallQueuedUntil = 0;
   // drawing
   bool visible = true, poseVisible = false, poseFlip = false, poseIsDie = false;
-  int frame = 0;
+  int frame = 0;  // index into the walk sheet, or into `clip` while one plays
+  const SheetAnim* clip = nullptr;  // run / idle clip being shown; nullptr: the walk sheet
   bool animPlaying = false;
   double animClock = 0, timeScale = 1;
   std::string animDir = "down";
@@ -247,9 +316,11 @@ struct Player : Actor {
   void endPose() { poseVisible = false, visible = true; }
   bool isInvulnerable(double now) const { return mode == "dead" || now < invulnUntil; }
   /** Returns the damage actually taken (0 if avoided). */
-  double hurt(WorldScene& w, double amount, double fromX, double fromY);
+  double hurt(WorldScene& w, double amount, double fromX, double fromY, int attackerLevel = 0, int element = -1);
   void die(WorldScene& w);
-  void playWalk(const std::string& dir);
+  /** Loops `anim` (nullptr: the walk sheet) facing dir; restarts only when either changes. */
+  void play(const SheetAnim* anim, const std::string& dir);
+  /** Stops looping and shows the walk sheet's standing frame. */
   void stopAnim();
   void animate(double dtMs);
   void draw(bool drawBody = true, bool drawPose = true) const;

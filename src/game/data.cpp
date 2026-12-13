@@ -1,4 +1,7 @@
 #include "game/data.hpp"
+#include "game/economy.hpp"
+#include "game/progression.hpp"
+#include "game/build.hpp"
 
 #include <cstdio>
 #include <algorithm>
@@ -20,16 +23,19 @@ static Character makeShadowblade() {
   c.className = "Shadowblade";
   c.defaultName = "Wanderer";
   c.description = "A silver-haired drifter in a tattered coat. Quick blade, shadow magic.";
-  c.sprite.url = "assets/sprites/character.png";
-  c.sprite.frameWidth = 56;
-  c.sprite.frameHeight = 106;
-  c.sprite.scale = 0.75;
+  // Sheets are built at their in-game size by tools/build_shadowblade.py (scale 1).
+  c.sprite.url = "assets/characters/shadowblade/walk.png";
+  c.sprite.frameWidth = 48;
+  c.sprite.frameHeight = 84;
+  c.sprite.scale = 1;
   c.sprite.framesPerDir = 5;
   c.sprite.rows = {{"down", 0}, {"left", 5}, {"right", 10}, {"up", 15}};
-  c.sprite.body = {28, 16, 14, 88};
+  c.sprite.body = {21, 12, 13.5, 70.5};
+  c.run = {"assets/characters/shadowblade/run.png", 80, 84, 4, 11, {{"down", 0}, {"left", 4}, {"right", 8}, {"up", 12}}};
+  c.idle = {"assets/characters/shadowblade/idle.png", 48, 84, 2, 1.6, {{"down", 0}, {"left", 2}, {"right", 4}, {"up", 6}}};
   // Single-frame poses used for attacks and death (side view, faces right).
-  c.attack = {"assets/anims/attack.png", 0.3, 0.97};
-  c.die = {"assets/anims/die.png", 0.5, 0.9};
+  c.attack = {"assets/characters/shadowblade/attack.png", 0.3, 0.97};
+  c.die = {"assets/characters/shadowblade/die.png", 0.5, 0.9};
   c.art = {"assets/art/hud_avatar.png", "assets/art/portrait.png", "assets/art/fullbody.png", "assets/equipment/sword.png"};
   // Keys the game asks for; `critical` shows at low HP.
   c.emotes = {{"neutral", "assets/emotes/0_neutral.png"}, {"happy", "assets/emotes/1_happy.png"},
@@ -50,7 +56,9 @@ static Character makeShadowblade() {
   c.sprint = {1.75, 30, 24, 600};
   c.charged = {"Rending Arc", 700, 2.4, 1.9, 1.5, 0, 380};
   c.ult = {"Umbral Storm", "Two rings of shadow bolts burst outward; untouchable while they fly.",
-           "assets/generated/ult_shadowblade.png", 20000, 1.6};
+           "assets/generated/ult_shadowblade.png", 20000, 1.6, "storm"};
+  c.boltTint = 0xc8b8ff;
+  c.skillLine = "J sword · K Shadow Bolt · hold J Rending Arc · U Umbral Storm";
   return c;
 }
 
@@ -86,16 +94,81 @@ static Character makeBerserker() {
   c.dash = {900, 170, 520};
   c.sprint = {1.45, 26, 22, 700};
   c.charged = {"Earthsplitter", 850, 2.8, 1, 1, 150, 420};
-  c.ult = {"Blood Frenzy", "Three crushing spins in a row, healing 20% Max HP.", "assets/generated/ult_berserker.png", 20000, 1.6};
+  c.ult = {"Blood Frenzy", "Three crushing spins in a row, healing 20% Max HP.", "assets/generated/ult_berserker.png", 20000, 1.6,
+           "frenzy"};
+  c.boltTint = 0xff8a8a;
   return c;
 }
 
-const std::vector<Character> CHARACTERS = {makeShadowblade(), makeBerserker()};
+// ---- Phase 3 job kits. Each starting job gets its own skills; the art and the
+// old gear set are borrowed from Shadowblade or Revee until gear is redone.
+static Character makePaladin() {
+  Character c = makeBerserker();
+  c.id = "paladin";
+  c.className = "Paladin";
+  c.defaultName = "Aldric";
+  c.description = "A holy knight. Shield bashes that break guards, and light that shields the body.";
+  c.gearOwner = "berserker";
+  c.boltTint = 0x9fd0ff;
+  c.traits = {"Shield Bash: stuns and raises your shield", "Aegis of Dawn: a barrier and a burst of light"};
+  c.skillLine = "J sword · K Shield Bash · hold J Judgment · U Aegis of Dawn";
+  c.baseStats = {{"speed", 155}};
+  c.slash = {"J / Space", 460, 76, 36, 1.45, 280};
+  c.special = {"bash", "Shield Bash", "K", "assets/icons/shield.png", 3000, 10, 2.0, 70};
+  c.charged = {"Judgment", 750, 2.6, 1.2, 1.2, 0, 380};
+  c.ult = {"Aegis of Dawn", "A barrier of 35% Max HP and a ring of light around you.", "assets/generated/ult_berserker.png", 20000,
+           2.4, "aegis"};
+  return c;
+}
+
+static Character makePyromancer() {
+  Character c = makeShadowblade();
+  c.id = "pyromancer";
+  c.className = "Pyromancer";
+  c.defaultName = "Ember";
+  c.description = "A fire caster. Firebolts from range, Fireballs that burst, and a falling meteor.";
+  c.gearOwner = "shadowblade";
+  c.rangedBasic = true;
+  c.boltTint = 0xff8a3a;
+  c.art.weapon = "assets/icons/staff.png";
+  c.traits = {"Firebolt: every attack is a spell", "Fireball: bursts on impact"};
+  c.skillLine = "J Firebolt · K Fireball · hold J Flame Fan · U Meteor";
+  c.baseStats = {{"speed", 165}};
+  c.slash = {"J / Space", 420, 0, 0, 0.6, 120};
+  c.special = {"fireball", "Fireball", "K", "assets/icons/el_fire.png", 2200, 14, 1.6, 80};
+  c.charged = {"Flame Fan", 700, 1.2, 1, 1, 0, 200};
+  c.ult = {"Meteor", "Three meteors crash down in front of you.", "assets/generated/ult_shadowblade.png", 20000, 3.0, "meteor"};
+  return c;
+}
+
+static Character makePriest() {
+  Character c = makeShadowblade();
+  c.id = "priest";
+  c.className = "Priest";
+  c.defaultName = "Seren";
+  c.description = "A healer of light. Holy bolts, Mend to heal and shield, and a Sanctuary that restores.";
+  c.gearOwner = "shadowblade";
+  c.rangedBasic = true;
+  c.boltTint = 0xffe08a;
+  c.art.weapon = "assets/icons/wand.png";
+  c.traits = {"Mend: heals and grants a barrier", "Sanctuary: big heal and shield"};
+  c.skillLine = "J Holy Bolt · K Mend · hold J Smite · U Sanctuary";
+  c.baseStats = {{"speed", 160}};
+  c.slash = {"J / Space", 460, 0, 0, 1.05, 120};
+  c.special = {"mend", "Mend", "K", "assets/icons/buff_regen.png", 6000, 18, 0.6, 110};
+  c.charged = {"Smite", 700, 1.0, 1, 1, 0, 200};
+  c.ult = {"Sanctuary", "Heals 50% Max HP, a barrier of 25%, and burns foes around you.", "assets/generated/ult_shadowblade.png",
+           20000, 1.8, "sanctuary"};
+  return c;
+}
+
+const std::vector<Character> CHARACTERS = {makeShadowblade(), makeBerserker(), makePaladin(), makePyromancer(), makePriest()};
 const char* DEFAULT_CHARACTER = "shadowblade";
 
 const Character& character(const std::string& id) {
   for (const auto& c : CHARACTERS)
     if (c.id == id) return c;
+  if (const Character* k = jobKit(id)) return *k;  // phase 8: every job's own kit
   return CHARACTERS[0];
 }
 
@@ -122,7 +195,7 @@ const std::vector<Item> ITEMS = {
     {"ring", "shadowblade", "Band of Echoes", "ring", "assets/equipment/ring.png", {{"maxMp", 20}, {"magic", 0.3}},
      "Your shadow bolts ring twice as loud."},
     {"belt", "shadowblade", "Hunter's Belt", "belt", "assets/equipment/belt.png", {{"def", 1}, {"magnet", 70}},
-     "Loose gems seem to find their way to you."},
+     "Loose gold seems to find their way to you."},
     {"boots", "shadowblade", "Shadowstep Boots", "boots", "assets/equipment/boot_left.png", {{"speed", 35}},
      "Soles that make no sound on stone."},
     // ---- Berserker (Revee)
@@ -150,14 +223,22 @@ const Item* item(const std::string& id) {
   return nullptr;
 }
 
-std::vector<std::string> gearSet(const std::string& characterId) {
+/** Kits without their own gear borrow another hero's set. */
+static std::string gearOwnerOf(const std::string& id) {
+  const Character& c = character(id);
+  return c.gearOwner.empty() ? c.id : c.gearOwner;
+}
+
+std::vector<std::string> gearSet(const std::string& rawId) {
+  std::string characterId = gearOwnerOf(rawId);
   std::vector<std::string> out;
   for (const auto& it : ITEMS)
     if (it.owner == characterId) out.push_back(it.id);
   return out;
 }
 
-std::string gearFor(const std::string& characterId, const std::string& slot) {
+std::string gearFor(const std::string& rawId, const std::string& slot) {
+  std::string characterId = gearOwnerOf(rawId);
   for (const auto& it : ITEMS)
     if (it.owner == characterId && it.slot == slot) return it.id;
   return "";
@@ -171,8 +252,8 @@ std::vector<std::string> slotsFor(const std::string& characterId) {
 }
 
 const std::vector<Consumable> CONSUMABLES = {
-    {"potion", "Red Tonic", "assets/generated/potion.png", "1", "Restores 50% HP."},
-    {"ether", "Blue Ether", "assets/generated/ether.png", "2", "Restores 50% MP."},
+    {"potion", "Potion Flask", "assets/items/icons/potion_flask.png", "1", "Heals 35% HP over 2 s. Refills at shrines and as you fight."},
+    {"ether", "Mana Tonic", "assets/items/icons/mana_tonic.png", "2", "Restores 40% MP. Refills at shrines."},
     {"stamina", "Stamina Draught", "assets/generated/stamina.png", "3", "Refills stamina; sprint freely for 10 s."},
 };
 const Consumable& consumable(const std::string& id) {
@@ -182,7 +263,9 @@ const Consumable& consumable(const std::string& id) {
 }
 
 const std::vector<Currency> CURRENCIES = {
-    {"gems", "Gems", "assets/generated/gem_green.png"},
+    {"gold", "Gold", "assets/items/icons/gold.png"},
+    {"essence", "Essence", "assets/items/icons/essence.png"},
+    {"seals", "Job Seals", "assets/items/icons/job_seal.png"},
     {"shards", "Soul Shards", "assets/generated/shard.png"},
 };
 const Currency& currency(const std::string& id) {
@@ -195,7 +278,7 @@ const char* statLabel(const std::string& stat) {
   static const std::map<std::string, const char*> L = {
       {"maxHp", "Max HP"},       {"maxMp", "Max MP"},          {"atk", "Attack"},        {"def", "Defense"},
       {"speed", "Speed"},        {"critRate", "Crit Rate"},    {"critDmg", "Crit Damage"}, {"magic", "Magic"},
-      {"magnet", "Magnet"},      {"stamina", "Stamina"},       {"expBoost", "EXP Gain"},  {"gemBoost", "Gem Gain"},
+      {"magnet", "Magnet"},      {"stamina", "Stamina"},       {"expBoost", "EXP Gain"},  {"gemBoost", "Gold Find"},
       {"dropBoost", "Drop Chance"}, {"lifesteal", "Lifesteal"}, {"hpRegen", "HP Regen"},  {"mpRegen", "MP Regen"},
       {"mpOnKill", "MP on Kill"}, {"dodge", "Dodge"},          {"thorns", "Thorns"},      {"reach", "Slash Reach"},
       {"dashCdr", "Dash Cooldown"}, {"sprintMult", "Sprint Speed"}, {"luck", "Luck"}};
@@ -223,9 +306,9 @@ std::string formatStat(const std::string& stat, double v) {
 
 // Blessings get pricier each time you buy them.
 const std::vector<ShopEntry> SHOP = {
-    {"potion", "consumable", "potion", "", "", 0, {{"gems", 20}}},
-    {"ether", "consumable", "ether", "", "", 0, {{"gems", 20}}},
-    {"stamina", "consumable", "stamina", "", "", 0, {{"gems", 15}}},
+    {"stamina", "consumable", "stamina", "", "", 0, {{"gold", 40}}},
+    {"flask", "upgrade", "", "Bigger Flask", "flask", 2, {}},
+    {"stashtab", "upgrade", "", "Stash Tab", "stash", 3, {}},
     {"vigor", "blessing", "", "Blessing of Vigor", "maxHp", 10, {{"shards", 2}}},
     {"edge", "blessing", "", "Blessing of Edge", "atk", 4, {{"shards", 3}}},
     {"focus", "blessing", "", "Blessing of Focus", "maxMp", 8, {{"shards", 2}}},
@@ -233,6 +316,7 @@ const std::vector<ShopEntry> SHOP = {
 };
 
 std::vector<std::pair<std::string, int>> shopPrice(const ShopEntry& e, int timesBought) {
+  if (e.kind == "upgrade") return e.stat == "flask" ? econ::flaskCost(econ::FLASK_BASE + timesBought) : econ::stashTabCost(1 + timesBought);
   auto out = e.cost;
   if (e.kind == "blessing")
     for (auto& [cur, n] : out) n += timesBought;
@@ -262,7 +346,61 @@ static MonsterDef withRanged(MonsterDef m, Ranged r) {
 }
 
 // Monster stat blocks. drops.gems is a [min, max] total value, other drops are chances (0..1).
-const std::map<std::string, MonsterDef> MONSTERS = {
+
+// ---- Phase 3: enemies on the new stat scale.
+// The tables below keep the old hand-tuned numbers; rescaleEnemies() turns them
+// into new-scale stats at each monster's level, keeping how they felt against an
+// old hero of that level: hits to kill and the share of HP one of its hits takes.
+// Phase 7 replaces this with enemy roles and area level bands.
+static const std::map<std::string, int> ENEMY_LEVEL = {
+    {"slime", 1}, {"bat", 2}, {"redslime", 3}, {"skeleton", 4}, {"imp", 7}, {"scorpion", 8}, {"wolf", 10}, {"wisp", 11},
+    {"shadow", 1}, {"golem", 5}, {"wraith", 9}, {"pyre", 13}, {"rime", 16},
+    // phase 7 role enemies (their stats come from enemies.cpp at the spawn's level; this is the EXP/Gold reference level)
+    {"brute", 8}, {"cutthroat", 8}, {"acolyte", 8}, {"lantern", 8}, {"mender", 8}, {"plague", 8}, {"boneimp", 8}};
+
+// Elements (phase 4): {attack element, weak to, resists}. Bosses: two of each.
+struct Affinity { const char *element, *weak, *resist; };
+static const std::map<std::string, Affinity> AFFINITY = {
+    {"slime", {"water", "fire", "water"}},         {"redslime", {"fire", "water", "fire"}},
+    {"bat", {"dark", "light", "dark"}},            {"skeleton", {"physical", "light", "dark"}},
+    {"imp", {"fire", "water", "fire"}},            {"scorpion", {"earth", "water", "earth"}},
+    {"wolf", {"physical", "fire", "wind"}},        {"wisp", {"light", "dark", "light"}},
+    {"brute", {"physical", "lightning", "physical"}}, {"cutthroat", {"dark", "light", "dark"}},
+    {"acolyte", {"water", "lightning", "water"}},     {"lantern", {"dark", "light", "dark"}},
+    {"mender", {"earth", "fire", "earth"}},           {"plague", {"dark", "fire", "water"}},
+    {"boneimp", {"physical", "light", "dark"}},
+    {"golem", {"earth", "water,lightning", "earth,physical"}},
+    {"wraith", {"dark", "light,fire", "dark,water"}},
+    {"pyre", {"fire", "water,wind", "fire,earth"}},
+    {"rime", {"water", "fire,lightning", "water,wind"}}};
+
+static std::map<std::string, MonsterDef> rescaleEnemies(std::map<std::string, MonsterDef> table, bool bosses) {
+  for (auto& [id, m] : table) {
+    if (AFFINITY.count(id)) {
+      const Affinity& a = AFFINITY.at(id);
+      m.element = a.element, m.weak = a.weak, m.resist = a.resist;
+    }
+    if (id == "shadow") continue;  // EXP Rush shadows copy the hero at spawn
+    int L = ENEMY_LEVEL.count(id) ? ENEMY_LEVEL.at(id) : 1;
+    EnemyStats e = enemyStats(m.hp, m.atk, m.def, L);
+    double atkScale = m.atk > 0 ? e.atk / m.atk : 1;
+    m.hp = e.hp, m.atk = e.atk, m.def = e.def, m.level = L;
+    if (m.hasRanged) m.ranged.atk = std::round(m.ranged.atk * atkScale);
+    m.poise = bosses ? 600 : 100;
+  }
+  return table;
+}
+
+/** --dev test arena: a training dummy that never moves or fights back. */
+static std::map<std::string, MonsterDef> withDummy(std::map<std::string, MonsterDef> t) {
+  MonsterDef d = mon("Training Dummy", "totem", "dummy", false, 9999999, 0, 100, 0, 0, 0, Drops{});
+  d.def = 100, d.level = 1, d.poise = 1e12;
+  d.element = "physical";
+  t["dummy"] = d;
+  return t;
+}
+
+const std::map<std::string, MonsterDef> MONSTERS = withDummy(rescaleEnemies({
     {"slime", mon("Slime", "slime_green", "hopper", false, 22, 6, 0, 55, 180, 5, drops(1, 3, 0.14, 0.02, 0.05, 0, 0.02))},
     {"redslime", mon("Ember Slime", "slime_red", "hopper", false, 46, 11, 1, 72, 210, 11, drops(3, 8, 0.16, 0.05, 0, 0.03, 0.04))},
     {"bat", mon("Dusk Bat", "bat", "flutter", true, 14, 7, 0, 105, 240, 7, drops(1, 4, 0.1, 0, 0.1, 0))},
@@ -278,7 +416,17 @@ const std::map<std::string, MonsterDef> MONSTERS = {
     {"shadow", mon("Shadow", "", "shadow", false, 1, 1, 0, 100, 2000, 0, Drops{})},
     {"wisp", withRanged(mon("Ice Wisp", "wisp", "flutter", true, 50, 14, 2, 95, 290, 25, drops(5, 12, 0, 0, 0.12, 0.07)),
                         {"orb", 0x9fe8ff, 230, 1800, 320, 12})},
-};
+    // ---- phase 7: one enemy per role (art: assets/enemies/<role>.png). ai = role.
+    {"brute", mon("Ironclad Brute", "role:brute", "brute", false, 120, 20, 5, 62, 260, 34, drops(8, 16, 0.2, 0.06, 0, 0.08, 0.04))},
+    {"cutthroat", mon("Hollow Cutthroat", "role:skirmisher", "skirmisher", false, 60, 14, 2, 150, 320, 24, drops(5, 12, 0.12, 0.04, 0, 0.06))},
+    {"acolyte", withRanged(mon("Drowned Acolyte", "role:caster", "caster", false, 55, 14, 2, 80, 360, 26, drops(5, 12, 0, 0, 0.12, 0.06)),
+                           {"orb", 0x6fd0ff, 260, 2200, 360, 14})},
+    {"lantern", mon("Lantern Warden", "role:summoner", "summoner", false, 70, 12, 2, 70, 380, 30, drops(6, 14, 0, 0, 0.1, 0.1))},
+    {"mender", mon("Masked Mender", "role:healer", "healer", false, 70, 10, 3, 85, 380, 30, drops(6, 14, 0.2, 0.08, 0, 0.06))},
+    {"plague", withRanged(mon("Plague Alchemist", "role:disruptor", "disruptor", false, 75, 14, 3, 90, 340, 28, drops(6, 14, 0, 0.06, 0.06, 0.06)),
+                          {"orb", 0x9be36a, 220, 2600, 300, 12})},
+    {"boneimp", mon("Bone Imp", "role:minion", "minion", true, 20, 8, 0, 135, 400, 6, drops(1, 3, 0.05, 0, 0, 0))},
+}, false));
 
 static MonsterDef boss(std::string name, std::string title, std::string texture, std::string ai, std::string shotTex,
                        int64_t shotTint, double hp, double atk, double def, double speed, double exp, int gmin, int gmax,
@@ -291,12 +439,12 @@ static MonsterDef boss(std::string name, std::string title, std::string texture,
   return m;
 }
 
-const std::map<std::string, MonsterDef> BOSS_TYPES = {
+const std::map<std::string, MonsterDef> BOSS_TYPES = rescaleEnemies({
     {"golem", boss("Mossback Golem", "Warden of the Ruins", "golem", "golem", "boulder", -1, 650, 18, 4, 70, 150, 60, 80, 5, "weapon")},
     {"wraith", boss("The Hollow King", "Lord of the Sunken Sanctum", "wraith", "wraith", "orb", 0xb070ff, 1100, 22, 5, 90, 400, 120, 150, 10, "wrist")},
     {"pyre", boss("Pyre Colossus", "Heart of the Cinder Forge", "pyre", "golem", "orb", 0xff6a1a, 1600, 30, 8, 75, 700, 160, 210, 8, "")},
     {"rime", boss("The Rime Witch", "Keeper of the Frozen Hollow", "rime", "wraith", "orb", 0x9fe8ff, 1800, 32, 7, 95, 800, 170, 230, 10, "")},
-};
+}, true);
 const std::vector<std::string> BOSS_ORDER = {"golem", "wraith", "pyre", "rime"};
 
 const std::vector<std::pair<std::string, int>> REMATCH_COST = {{"shards", 3}};
@@ -307,7 +455,8 @@ MonsterDef bossForTier(const std::string& id, int tier) {
   auto more = [&](double v, double per) { return (double)std::lround(v * (1 + per * tier)); };
   b.hp = more(b.hp, 0.4);
   b.atk = more(b.atk, 0.2);
-  b.def = b.def + tier;
+  b.def = std::round(b.def * (1 + 0.15 * tier));
+  b.level += 2 * tier;
   b.exp = more(b.exp, 0.5);
   b.drops.gemsMin = (int)more(b.drops.gemsMin, 0.5);
   b.drops.gemsMax = (int)more(b.drops.gemsMax, 0.5);
@@ -368,7 +517,7 @@ const std::vector<Passive> PASSIVES = {
     P("trollBlood", "Troll Blood", "rare", 3, "✚", {{"hpRegen", 1.5}}, "Regenerate 1.5 HP per second"),
     P("thornhide", "Thornhide", "rare", 2, "✺", {{"thorns", 0.4}}, "Reflect 40% of contact damage back at the attacker"),
     P("luckyCharm", "Lucky Charm", "rare", 2, "☘", {{"dropBoost", 0.3}, {"luck", 0.15}}, "+30% drop chance, slightly rarer passive offers"),
-    P("magpie", "Magpie", "rare", 3, "◈", {{"gemBoost", 0.25}}, "+25% gems from pickups"),
+    P("magpie", "Magpie", "rare", 3, "◈", {{"gemBoost", 0.25}}, "+25% gold from pickups"),
     P("wideArc", "Wide Arc", "rare", 2, "◠", {{"reach", 0.2}}, "+20% sword reach"),
     P("manaSiphon", "Mana Siphon", "rare", 2, "◇", {{"mpOnKill", 3}}, "Restore 3 MP per kill"),
     P("marathoner", "Marathoner", "rare", 2, "≫", {{"sprintMult", 0.2}, {"stamina", 30}}, "+20% sprint speed, +30 Max Stamina"),
@@ -479,8 +628,8 @@ const std::vector<Achievement> ACHIEVEMENTS = {
     {"bone_breaker", "Bone Breaker", "Defeat 10 Bonewalkers.", 30, [](const GameState& s) { return PR{kills(s, "skeleton"), 10}; }},
     {"hunter", "Monster Hunter", "Defeat 100 monsters.", 80, [](const GameState& s) { return PR{s.counters.totalKills, 100}; }},
     {"lawn_keeper", "Lawn Keeper", "Cut 40 bushes or tufts of grass.", 10, [](const GameState& s) { return PR{s.counters.cut, 40}; }},
-    {"pocket_change", "Pocket Change", "Collect 100 gems in total.", 10, [](const GameState& s) { return PR{s.counters.gemsEarned, 100}; }},
-    {"hoarder", "Hoarder", "Collect 1,000 gems in total.", 100, [](const GameState& s) { return PR{s.counters.gemsEarned, 1000}; }},
+    {"pocket_change", "Pocket Change", "Collect 100 gold in total.", 10, [](const GameState& s) { return PR{s.counters.gemsEarned, 100}; }},
+    {"hoarder", "Hoarder", "Collect 1,000 gold in total.", 100, [](const GameState& s) { return PR{s.counters.gemsEarned, 1000}; }},
     {"treasure_hunter", "Treasure Hunter", "Open every chest in the land.", 50,
      [](const GameState& s) { return PR{(double)s.world.chestsOpened.size(), (double)CHESTS.size()}; }},
     {"well_equipped", "Well Equipped", "Fill every equipment slot.", 40,

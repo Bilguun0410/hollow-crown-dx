@@ -1,0 +1,1230 @@
+{
+ "_note": "Phase 8: every job has its own kit, built from its Archetype's template (kits in progression.cpp) with these skill names. Hidden Archetypes are revealed by playstyle (discover). Feat paths are a second Awakened/Ascendant path opened by a feat.",
+ "attributes": [
+  {
+   "id": "might",
+   "name": "Might",
+   "desc": "+1 Attack, +0.2% Block power"
+  },
+  {
+   "id": "vitality",
+   "name": "Vitality",
+   "desc": "+10 Max HP, +1 Defense"
+  },
+  {
+   "id": "agility",
+   "name": "Agility",
+   "desc": "+0.4% attack speed, +0.1% Dodge, +1 Stamina"
+  },
+  {
+   "id": "precision",
+   "name": "Precision",
+   "desc": "+0.25% Crit Chance, +1% Crit Damage"
+  },
+  {
+   "id": "intellect",
+   "name": "Intellect",
+   "desc": "+1 Magic Attack, +4 Max MP"
+  },
+  {
+   "id": "spirit",
+   "name": "Spirit",
+   "desc": "+1 Resistance, +0.4% Barrier & Healing, +0.15% CDR"
+  }
+ ],
+ "classes": {
+  "tank": {
+   "name": "Tank",
+   "role": "Mitigation, threat, positioning",
+   "w": {
+    "hp": 1.3,
+    "def": 1.3,
+    "res": 1.2,
+    "atk": 0.8,
+    "matk": 0.7,
+    "mp": 0.7
+   }
+  },
+  "fighter": {
+   "name": "Fighter",
+   "role": "Sustained physical damage, mobility",
+   "w": {
+    "hp": 1.1,
+    "def": 1.0,
+    "res": 0.9,
+    "atk": 1.4,
+    "matk": 0.7,
+    "mp": 0.9
+   }
+  },
+  "caster": {
+   "name": "Caster",
+   "role": "Elemental and arcane burst, area spells",
+   "w": {
+    "hp": 0.8,
+    "def": 0.7,
+    "res": 1.2,
+    "atk": 0.6,
+    "matk": 1.5,
+    "mp": 1.2
+   }
+  },
+  "support": {
+   "name": "Support",
+   "role": "Healing, buffs, debuffs, crowd control",
+   "w": {
+    "hp": 0.9,
+    "def": 0.9,
+    "res": 1.2,
+    "atk": 0.6,
+    "matk": 1.1,
+    "mp": 1.3
+   }
+  }
+ },
+ "archetypes": {
+  "barrier-tank": {
+   "name": "Barrier-Tank",
+   "class": "tank",
+   "from": "def",
+   "to": "mp",
+   "power": 1.125,
+   "guard": 1.21
+  },
+  "shield-tank": {
+   "name": "Shield-Tank",
+   "class": "tank",
+   "from": "matk",
+   "to": "def",
+   "power": 0.929,
+   "guard": 1.003
+  },
+  "drain-tank": {
+   "name": "Drain-Tank",
+   "class": "tank",
+   "from": "mp",
+   "to": "hp",
+   "power": 0.941,
+   "guard": 1.05
+  },
+  "evasion-tank": {
+   "name": "Evasion-Tank",
+   "class": "tank",
+   "from": "hp",
+   "to": "agility",
+   "power": 0.769,
+   "guard": 1.1
+  },
+  "rogue": {
+   "name": "Rogue",
+   "class": "fighter",
+   "from": "def",
+   "to": "atk",
+   "power": 0.547,
+   "guard": 0.916
+  },
+  "berserker": {
+   "name": "Berserker",
+   "class": "fighter",
+   "from": "res",
+   "to": "hp",
+   "power": 0.919,
+   "guard": 0.958
+  },
+  "duelist": {
+   "name": "Duelist",
+   "class": "fighter",
+   "from": "def",
+   "to": "matk",
+   "power": 0.514,
+   "guard": 1.108
+  },
+  "brawler": {
+   "name": "Brawler",
+   "class": "fighter",
+   "from": "mp",
+   "to": "atk",
+   "power": 0.908,
+   "guard": 0.925
+  },
+  "mage": {
+   "name": "Mage",
+   "class": "caster",
+   "from": "hp",
+   "to": "matk",
+   "power": 1.241,
+   "guard": 0.957
+  },
+  "warlock": {
+   "name": "Warlock",
+   "class": "caster",
+   "from": "res",
+   "to": "matk",
+   "power": 1.13,
+   "guard": 0.908
+  },
+  "summoner": {
+   "name": "Summoner",
+   "class": "caster",
+   "from": "def",
+   "to": "mp",
+   "power": 2.016,
+   "guard": 0.828
+  },
+  "chronomancer": {
+   "name": "Chronomancer",
+   "class": "caster",
+   "from": "res",
+   "to": "agility",
+   "power": 1.03,
+   "guard": 0.838
+  },
+  "cleric": {
+   "name": "Cleric",
+   "class": "support",
+   "from": "matk",
+   "to": "res",
+   "power": 1.602,
+   "guard": 0.896
+  },
+  "bard": {
+   "name": "Bard",
+   "class": "support",
+   "from": "def",
+   "to": "mp",
+   "power": 1.419,
+   "guard": 1.009
+  },
+  "hexer": {
+   "name": "Hexer",
+   "class": "support",
+   "from": "hp",
+   "to": "matk",
+   "power": 0.747,
+   "guard": 1.175
+  },
+  "artificer": {
+   "name": "Artificer",
+   "class": "support",
+   "from": "atk",
+   "to": "mp",
+   "power": 1.389,
+   "guard": 0.999
+  },
+  "cursed-tank": {
+   "name": "Cursed-Tank",
+   "class": "tank",
+   "from": "res",
+   "to": "def",
+   "hidden": true,
+   "power": 0.916,
+   "guard": 0.967
+  },
+  "dragoon": {
+   "name": "Dragoon",
+   "class": "fighter",
+   "from": "mp",
+   "to": "atk",
+   "hidden": true,
+   "power": 0.962,
+   "guard": 0.985
+  },
+  "magic-knight": {
+   "name": "Magic-Knight",
+   "class": "fighter",
+   "from": "def",
+   "to": "matk",
+   "hidden": true,
+   "power": 1.079,
+   "guard": 1.068
+  },
+  "necromancer": {
+   "name": "Necromancer",
+   "class": "caster",
+   "from": "def",
+   "to": "mp",
+   "hidden": true,
+   "power": 2.246,
+   "guard": 0.976
+  },
+  "onmyoji": {
+   "name": "Onmyoji",
+   "class": "support",
+   "from": "hp",
+   "to": "res",
+   "hidden": true,
+   "power": 2.983,
+   "guard": 1.144
+  },
+  "alchemy": {
+   "name": "Alchemist",
+   "class": "support",
+   "from": "atk",
+   "to": "mp",
+   "hidden": true,
+   "power": 2.244,
+   "guard": 0.882
+  }
+ },
+ "jobs": [
+  {
+   "id": "arcane",
+   "name": "Arcane",
+   "archetype": "barrier-tank",
+   "awakened": "Runesmith",
+   "ascendant": "Astral Sovereign",
+   "affinity": [
+    "intellect",
+    "spirit"
+   ],
+   "element": "light",
+   "flavour": "astral",
+   "kit": "arcane",
+   "skills": [
+    "Mana Shield",
+    "Arcane Pulse",
+    "Astral Ward"
+   ],
+   "feat": {
+    "awakened": "Aegis Caster",
+    "ascendant": "Akashic Bastion",
+    "counter": "blocks",
+    "n": 150,
+    "hint": "Block 150 hits"
+   },
+   "guard": 1.163
+  },
+  {
+   "id": "wardkeeper",
+   "name": "Wardkeeper",
+   "archetype": "barrier-tank",
+   "awakened": "Glyphwarden",
+   "ascendant": "Celestial Bulwark",
+   "affinity": [
+    "spirit",
+    "vitality"
+   ],
+   "element": "earth",
+   "flavour": "",
+   "kit": "wardkeeper",
+   "skills": [
+    "Stone Glyph",
+    "Glyph Slam",
+    "Earthen Bulwark"
+   ],
+   "guard": 0.905
+  },
+  {
+   "id": "paladin",
+   "name": "Paladin",
+   "archetype": "shield-tank",
+   "awakened": "Templar",
+   "ascendant": "Aegis Saint",
+   "affinity": [
+    "vitality",
+    "spirit"
+   ],
+   "element": "light",
+   "flavour": "divinity",
+   "kit": "paladin",
+   "skills": [
+    "Shield Bash",
+    "Judgment",
+    "Aegis of Dawn"
+   ],
+   "feat": {
+    "awakened": "Crusader",
+    "ascendant": "Seraphic Paragon",
+    "counter": "blocks",
+    "n": 150,
+    "hint": "Block 150 hits"
+   }
+  },
+  {
+   "id": "vanguard",
+   "name": "Vanguard",
+   "archetype": "shield-tank",
+   "awakened": "Bastion",
+   "ascendant": "Unbroken Colossus",
+   "affinity": [
+    "vitality",
+    "might"
+   ],
+   "element": "physical",
+   "flavour": "kinetic",
+   "kit": "vanguard",
+   "skills": [
+    "Shield Rush",
+    "Impact Wave",
+    "Iron Wall"
+   ],
+   "power": 0.908
+  },
+  {
+   "id": "bloodguard",
+   "name": "Bloodguard",
+   "archetype": "drain-tank",
+   "awakened": "Crimson Warden",
+   "ascendant": "Sanguine Lord",
+   "affinity": [
+    "vitality",
+    "might"
+   ],
+   "element": "dark",
+   "flavour": "blood",
+   "kit": "bloodguard",
+   "skills": [
+    "Blood Bash",
+    "Crimson Arc",
+    "Blood Frenzy"
+   ],
+   "feat": {
+    "awakened": "Nosferatu",
+    "ascendant": "Crimson Progenitor",
+    "counter": "lowHpKills",
+    "n": 100,
+    "hint": "Defeat 100 enemies below half HP"
+   },
+   "power": 0.805
+  },
+  {
+   "id": "leechknight",
+   "name": "Leechknight",
+   "archetype": "drain-tank",
+   "awakened": "Gravewarden",
+   "ascendant": "Lich Tyrant",
+   "affinity": [
+    "vitality",
+    "intellect"
+   ],
+   "element": "water",
+   "flavour": "",
+   "kit": "leechknight",
+   "skills": [
+    "Tidal Bash",
+    "Leech Wave",
+    "Drowning Rage"
+   ],
+   "power": 1.362
+  },
+  {
+   "id": "monk",
+   "name": "Monk",
+   "archetype": "evasion-tank",
+   "awakened": "Mistwalker",
+   "ascendant": "Zephyr Ascetic",
+   "affinity": [
+    "agility",
+    "vitality"
+   ],
+   "element": "wind",
+   "flavour": "",
+   "kit": "monk",
+   "skills": [
+    "Gale Palm",
+    "Wind Kick",
+    "Tempest Kata"
+   ],
+   "feat": {
+    "awakened": "Phantom Fist",
+    "ascendant": "Asura",
+    "counter": "dodges",
+    "n": 200,
+    "hint": "Dodge 200 attacks"
+   },
+   "guard": 0.797
+  },
+  {
+   "id": "phantom",
+   "name": "Phantom",
+   "archetype": "evasion-tank",
+   "awakened": "Shadeguard",
+   "ascendant": "Veilborn",
+   "affinity": [
+    "agility",
+    "spirit"
+   ],
+   "element": "dark",
+   "flavour": "void",
+   "kit": "phantom",
+   "skills": [
+    "Void Step",
+    "Phantom Cut",
+    "Veil Storm"
+   ]
+  },
+  {
+   "id": "robin",
+   "name": "Robin",
+   "archetype": "rogue",
+   "awakened": "Windstalker",
+   "ascendant": "Starfall Ranger",
+   "affinity": [
+    "agility",
+    "precision"
+   ],
+   "element": "wind",
+   "flavour": "",
+   "kit": "robin",
+   "skills": [
+    "Arrow Volley",
+    "Piercing Shot",
+    "Arrow Storm"
+   ],
+   "feat": {
+    "awakened": "Gale Phantom",
+    "ascendant": "Astral Archer",
+    "counter": "reactions",
+    "n": 300,
+    "hint": "Trigger 300 reactions"
+   }
+  },
+  {
+   "id": "assassin",
+   "name": "Assassin",
+   "archetype": "rogue",
+   "awakened": "Nightstalker",
+   "ascendant": "Death's Whisper",
+   "affinity": [
+    "agility",
+    "might"
+   ],
+   "element": "dark",
+   "flavour": "yin",
+   "kit": "assassin",
+   "skills": [
+    "Shadow Knives",
+    "Backstab",
+    "Night Storm"
+   ]
+  },
+  {
+   "id": "reaver",
+   "name": "Reaver",
+   "archetype": "berserker",
+   "awakened": "Warlord",
+   "ascendant": "Titanbreaker",
+   "affinity": [
+    "might",
+    "vitality"
+   ],
+   "element": "fire",
+   "flavour": "",
+   "kit": "reaver",
+   "skills": [
+    "Whirlwind",
+    "Rending Strike",
+    "Frenzy"
+   ],
+   "feat": {
+    "awakened": "Demonhunter",
+    "ascendant": "Worldbreaker",
+    "counter": "lowHpKills",
+    "n": 100,
+    "hint": "Defeat 100 enemies below half HP"
+   },
+   "guard": 0.891
+  },
+  {
+   "id": "ravager",
+   "name": "Ravager",
+   "archetype": "berserker",
+   "awakened": "Bloodstorm",
+   "ascendant": "World Eater",
+   "affinity": [
+    "might",
+    "agility"
+   ],
+   "element": "physical",
+   "flavour": "neutral",
+   "kit": "ravager",
+   "skills": [
+    "Ravage",
+    "Skull Splitter",
+    "Rampage"
+   ]
+  },
+  {
+   "id": "shadowblade",
+   "name": "Shadowblade",
+   "archetype": "duelist",
+   "awakened": "Nightblade",
+   "ascendant": "Eclipse Sovereign",
+   "affinity": [
+    "might",
+    "intellect"
+   ],
+   "element": "dark",
+   "flavour": "void",
+   "kit": "shadowblade",
+   "skills": [
+    "Shadow Bolt",
+    "Void Slash",
+    "Blade Storm"
+   ],
+   "feat": {
+    "awakened": "Kensei",
+    "ascendant": "Dimension Cutter",
+    "counter": "dodges",
+    "n": 50,
+    "hint": "Dodge 50 attacks without taking a hit in between"
+   },
+   "power": 1.577
+  },
+  {
+   "id": "fencer",
+   "name": "Fencer",
+   "archetype": "duelist",
+   "awakened": "Blademaster",
+   "ascendant": "Sword Saint",
+   "affinity": [
+    "precision",
+    "agility"
+   ],
+   "element": "lightning",
+   "flavour": "",
+   "kit": "fencer",
+   "skills": [
+    "Spark Thrust",
+    "Lunge",
+    "Thunder Flurry"
+   ],
+   "power": 0.733
+  },
+  {
+   "id": "pugilist",
+   "name": "Pugilist",
+   "archetype": "brawler",
+   "awakened": "Ironfist",
+   "ascendant": "Asura Striker",
+   "affinity": [
+    "might",
+    "agility"
+   ],
+   "element": "physical",
+   "flavour": "martial",
+   "kit": "pugilist",
+   "skills": [
+    "Iron Palm",
+    "Haymaker",
+    "Hundred Fists"
+   ]
+  },
+  {
+   "id": "grappler",
+   "name": "Grappler",
+   "archetype": "brawler",
+   "awakened": "Titangrip",
+   "ascendant": "Mountain King",
+   "affinity": [
+    "might",
+    "vitality"
+   ],
+   "element": "earth",
+   "flavour": "",
+   "kit": "grappler",
+   "skills": [
+    "Body Slam",
+    "Earth Throw",
+    "Mountain Drop"
+   ]
+  },
+  {
+   "id": "elementalist",
+   "name": "Elementalist",
+   "archetype": "mage",
+   "awakened": "Archmage",
+   "ascendant": "Prismatic Sage",
+   "affinity": [
+    "intellect",
+    "precision"
+   ],
+   "element": "choice",
+   "flavour": "",
+   "kit": "elementalist",
+   "skills": [
+    "Elemental Orb",
+    "Element Fan",
+    "Cataclysm"
+   ],
+   "feat": {
+    "awakened": "Arcane Calamity",
+    "ascendant": "Grand Calamity",
+    "counter": "reactions",
+    "n": 300,
+    "hint": "Trigger 300 reactions"
+   },
+   "power": 1.351,
+   "guard": 1.164
+  },
+  {
+   "id": "pyromancer",
+   "name": "Pyromancer",
+   "archetype": "mage",
+   "awakened": "Cinderlord",
+   "ascendant": "Phoenix Sovereign",
+   "affinity": [
+    "intellect",
+    "vitality"
+   ],
+   "element": "fire",
+   "flavour": "",
+   "kit": "pyromancer",
+   "skills": [
+    "Fireball",
+    "Flame Fan",
+    "Meteor"
+   ],
+   "guard": 0.906
+  },
+  {
+   "id": "occultist",
+   "name": "Occultist",
+   "archetype": "warlock",
+   "awakened": "Voidcaller",
+   "ascendant": "Abyssal Herald",
+   "affinity": [
+    "intellect",
+    "agility"
+   ],
+   "element": "dark",
+   "flavour": "void",
+   "kit": "occultist",
+   "skills": [
+    "Void Bolt",
+    "Hex Fan",
+    "Black Star"
+   ],
+   "feat": {
+    "awakened": "Pact Lord",
+    "ascendant": "Abyssal Monarch",
+    "counter": "debuffKills",
+    "n": 50,
+    "hint": "Defeat 50 enemies while carrying 3+ debuffs"
+   },
+   "guard": 0.879
+  },
+  {
+   "id": "demonologist",
+   "name": "Demonologist",
+   "archetype": "warlock",
+   "awakened": "Pactbinder",
+   "ascendant": "Infernal Regent",
+   "affinity": [
+    "intellect",
+    "spirit"
+   ],
+   "element": "fire",
+   "flavour": "",
+   "kit": "demonologist",
+   "skills": [
+    "Hellfire",
+    "Pact Flame",
+    "Infernal Rain"
+   ]
+  },
+  {
+   "id": "conjurer",
+   "name": "Conjurer",
+   "archetype": "summoner",
+   "awakened": "Spiritbinder",
+   "ascendant": "Eidolon Lord",
+   "affinity": [
+    "intellect",
+    "spirit"
+   ],
+   "element": "water",
+   "flavour": "",
+   "kit": "conjurer",
+   "skills": [
+    "Water Spirit",
+    "Spirit Wave",
+    "Spirit Tide"
+   ],
+   "feat": {
+    "awakened": "Spirit Monarch",
+    "ascendant": "Demiurge",
+    "counter": "summonKills",
+    "n": 300,
+    "hint": "Defeat 300 enemies as a Summoner"
+   },
+   "power": 0.9,
+   "guard": 1.202
+  },
+  {
+   "id": "beastcaller",
+   "name": "Beastcaller",
+   "archetype": "summoner",
+   "awakened": "Wildbonded",
+   "ascendant": "Primal Sovereign",
+   "affinity": [
+    "spirit",
+    "vitality"
+   ],
+   "element": "earth",
+   "flavour": "",
+   "kit": "beastcaller",
+   "skills": [
+    "Stone Beast",
+    "Wild Call",
+    "Stampede"
+   ],
+   "power": 1.144,
+   "guard": 0.867
+  },
+  {
+   "id": "timeweaver",
+   "name": "Timeweaver",
+   "archetype": "chronomancer",
+   "awakened": "Riftwalker",
+   "ascendant": "Aeon Sovereign",
+   "affinity": [
+    "intellect",
+    "agility"
+   ],
+   "element": "wind",
+   "flavour": "",
+   "kit": "timeweaver",
+   "skills": [
+    "Time Bolt",
+    "Rewind Fan",
+    "Chrono Storm"
+   ],
+   "feat": {
+    "awakened": "Chronos Mage",
+    "ascendant": "Origin",
+    "counter": "reactions",
+    "n": 300,
+    "hint": "Trigger 300 reactions"
+   }
+  },
+  {
+   "id": "starseer",
+   "name": "Starseer",
+   "archetype": "chronomancer",
+   "awakened": "Fateshifter",
+   "ascendant": "Eternity Oracle",
+   "affinity": [
+    "intellect",
+    "spirit"
+   ],
+   "element": "light",
+   "flavour": "astral",
+   "kit": "starseer",
+   "skills": [
+    "Star Bolt",
+    "Star Fan",
+    "Falling Stars"
+   ],
+   "guard": 1.135
+  },
+  {
+   "id": "priest",
+   "name": "Priest",
+   "archetype": "cleric",
+   "awakened": "Oracle",
+   "ascendant": "Seraph",
+   "affinity": [
+    "spirit",
+    "intellect"
+   ],
+   "element": "light",
+   "flavour": "divinity",
+   "kit": "priest",
+   "skills": [
+    "Mend",
+    "Smite",
+    "Sanctuary"
+   ],
+   "feat": {
+    "awakened": "Hierophant",
+    "ascendant": "Celestial Maiden",
+    "counter": "heals",
+    "n": 300,
+    "hint": "Heal or shield 300 times"
+   },
+   "power": 0.691,
+   "guard": 1.248
+  },
+  {
+   "id": "druid",
+   "name": "Druid",
+   "archetype": "cleric",
+   "awakened": "Grovewarden",
+   "ascendant": "Verdant Avatar",
+   "affinity": [
+    "spirit",
+    "vitality"
+   ],
+   "element": "water",
+   "flavour": "",
+   "kit": "druid",
+   "skills": [
+    "Rejuvenate",
+    "Thorn Lash",
+    "Grove Sanctuary"
+   ],
+   "power": 2.035,
+   "guard": 0.864
+  },
+  {
+   "id": "minstrel",
+   "name": "Minstrel",
+   "archetype": "bard",
+   "awakened": "Skald",
+   "ascendant": "Songweaver",
+   "affinity": [
+    "spirit",
+    "agility"
+   ],
+   "element": "wind",
+   "flavour": "",
+   "kit": "minstrel",
+   "skills": [
+    "Ballad",
+    "Sound Wave",
+    "Crescendo"
+   ],
+   "feat": {
+    "awakened": "Valkyrie Diva",
+    "ascendant": "Symphony Sovereign",
+    "counter": "bossKills",
+    "n": 10,
+    "hint": "Defeat 10 bosses"
+   },
+   "power": 1.299
+  },
+  {
+   "id": "dancer",
+   "name": "Dancer",
+   "archetype": "bard",
+   "awakened": "Bladedancer",
+   "ascendant": "Celestial Muse",
+   "affinity": [
+    "agility",
+    "precision"
+   ],
+   "element": "water",
+   "flavour": "",
+   "kit": "dancer",
+   "skills": [
+    "Healing Waltz",
+    "Tide Spin",
+    "Last Dance"
+   ],
+   "power": 0.758
+  },
+  {
+   "id": "witch",
+   "name": "Witch",
+   "archetype": "hexer",
+   "awakened": "Curseweaver",
+   "ascendant": "Fatebinder",
+   "affinity": [
+    "intellect",
+    "precision"
+   ],
+   "element": "dark",
+   "flavour": "yin",
+   "kit": "witch",
+   "skills": [
+    "Hex Bolt",
+    "Curse Fan",
+    "Coven Circle"
+   ],
+   "feat": {
+    "awakened": "Calamity Witch",
+    "ascendant": "Weaver of Fate",
+    "counter": "reactions",
+    "n": 300,
+    "hint": "Trigger 300 reactions"
+   },
+   "power": 0.898,
+   "guard": 1.136
+  },
+  {
+   "id": "shaman",
+   "name": "Shaman",
+   "archetype": "hexer",
+   "awakened": "Spiritcaller",
+   "ascendant": "Totem Ancestor",
+   "affinity": [
+    "spirit",
+    "intellect"
+   ],
+   "element": "lightning",
+   "flavour": "",
+   "kit": "shaman",
+   "skills": [
+    "Spark Totem",
+    "Chain Fan",
+    "Ancestral Circle"
+   ],
+   "power": 1.125
+  },
+  {
+   "id": "alchemist",
+   "name": "Alchemist",
+   "archetype": "artificer",
+   "awakened": "Transmuter",
+   "ascendant": "Philosopher",
+   "affinity": [
+    "intellect",
+    "precision"
+   ],
+   "element": "fire",
+   "flavour": "",
+   "kit": "alchemist",
+   "skills": [
+    "Fire Flask",
+    "Acid Splash",
+    "Grand Reaction"
+   ],
+   "power": 0.884,
+   "guard": 1.147
+  },
+  {
+   "id": "engineer",
+   "name": "Engineer",
+   "archetype": "artificer",
+   "awakened": "Machinist",
+   "ascendant": "Grand Inventor",
+   "affinity": [
+    "precision",
+    "agility"
+   ],
+   "element": "physical",
+   "flavour": "kinetic",
+   "kit": "engineer",
+   "skills": [
+    "Cannon Shell",
+    "Scatter Shot",
+    "Orbital Strike"
+   ]
+  },
+  {
+   "id": "dreadnought",
+   "name": "Dreadnought",
+   "archetype": "cursed-tank",
+   "awakened": "Abyssal Knight",
+   "ascendant": "Calamity Juggernaut",
+   "affinity": [
+    "vitality",
+    "spirit"
+   ],
+   "element": "dark",
+   "flavour": "yin",
+   "skills": [
+    "Curse Bash",
+    "Dread Cleave",
+    "Cursed Bulwark"
+   ],
+   "discover": {
+    "counter": "debuffKills",
+    "n": 20,
+    "rule": "tankMain",
+    "hint": "Armour that drinks curses",
+    "text": "Tank Main: defeat 20 enemies while carrying 3+ debuffs"
+   },
+   "ascFeat": {
+    "counter": "debuffKills",
+    "n": 200,
+    "hint": "Defeat 200 enemies while carrying 3+ debuffs"
+   },
+   "kit": "dreadnought",
+   "hidden": true
+  },
+  {
+   "id": "lancer",
+   "name": "Lancer",
+   "archetype": "dragoon",
+   "awakened": "Wyvern Knight",
+   "ascendant": "Celestial Dragon",
+   "affinity": [
+    "might",
+    "agility"
+   ],
+   "element": "physical",
+   "flavour": "kinetic",
+   "skills": [
+    "Dragon Dive",
+    "Skewer",
+    "Sky Fall"
+   ],
+   "discover": {
+    "counter": "bossDashDodges",
+    "n": 30,
+    "rule": "fighterMain",
+    "hint": "A spear that never touches the ground",
+    "text": "Fighter Main: dash through 30 boss attacks"
+   },
+   "ascFeat": {
+    "counter": "bossDashDodges",
+    "n": 300,
+    "hint": "Dash through 300 boss attacks"
+   },
+   "kit": "lancer",
+   "hidden": true,
+   "guard": 1.118
+  },
+  {
+   "id": "spellblade",
+   "name": "Spellblade",
+   "archetype": "magic-knight",
+   "awakened": "Mystic Knight",
+   "ascendant": "Excalibur Sovereign",
+   "affinity": [
+    "might",
+    "intellect"
+   ],
+   "element": "sub",
+   "flavour": "",
+   "skills": [
+    "Spell Edge",
+    "Arcane Wave",
+    "Imbued Storm"
+   ],
+   "discover": {
+    "counter": "spellMeleeHits",
+    "n": 300,
+    "rule": "fighterMainCasterSub",
+    "hint": "A blade that remembers spells",
+    "text": "Fighter Main + Caster Sub: land 300 spell hits with a melee weapon"
+   },
+   "ascFeat": {
+    "counter": "meleeBossKills",
+    "n": 1,
+    "hint": "Defeat a boss using only melee and imbued strikes"
+   },
+   "kit": "spellblade",
+   "hidden": true
+  },
+  {
+   "id": "bonecaller",
+   "name": "Bonecaller",
+   "archetype": "necromancer",
+   "awakened": "Lich",
+   "ascendant": "Umbral Monarch",
+   "affinity": [
+    "intellect",
+    "spirit"
+   ],
+   "element": "dark",
+   "flavour": "yin",
+   "skills": [
+    "Bone Spirit",
+    "Grave Fan",
+    "Army of Night"
+   ],
+   "discover": {
+    "counter": "summonKills",
+    "n": 500,
+    "rule": "summoner",
+    "hint": "The fallen still listen",
+    "text": "Summoner Main or Sub: defeat 500 enemies"
+   },
+   "ascFeat": {
+    "counter": "bossKills",
+    "n": 5,
+    "hint": "Defeat 5 bosses as a Bonecaller"
+   },
+   "kit": "bonecaller",
+   "hidden": true
+  },
+  {
+   "id": "diviner",
+   "name": "Diviner",
+   "archetype": "onmyoji",
+   "awakened": "Shikigami Master",
+   "ascendant": "Yin-Yang Sovereign",
+   "affinity": [
+    "spirit",
+    "intellect"
+   ],
+   "element": "light",
+   "flavour": "yang",
+   "skills": [
+    "Talisman",
+    "Seal Fan",
+    "Yin-Yang Circle"
+   ],
+   "discover": {
+    "counter": "spellsWarded",
+    "n": 50,
+    "rule": "supportMainCasterSub",
+    "hint": "Paper that stops a spell",
+    "text": "Support Main + Caster Sub: block or dodge 50 enemy spells"
+   },
+   "ascFeat": {
+    "counter": "spellsWarded",
+    "n": 500,
+    "hint": "Block or dodge 500 enemy spells"
+   },
+   "kit": "diviner",
+   "hidden": true
+  },
+  {
+   "id": "apothecary",
+   "name": "Apothecary",
+   "archetype": "alchemy",
+   "awakened": "Homunculus Crafter",
+   "ascendant": "Philosopher King",
+   "affinity": [
+    "intellect",
+    "vitality"
+   ],
+   "element": "water",
+   "flavour": "",
+   "skills": [
+    "Tonic Flask",
+    "Brew Splash",
+    "Grand Elixir"
+   ],
+   "discover": {
+    "counter": "consumables",
+    "n": 50,
+    "rule": "any",
+    "hint": "Every bottle teaches something",
+    "text": "Use 50 consumables in combat"
+   },
+   "ascFeat": {
+    "counter": "consumables",
+    "n": 100,
+    "hint": "Use 100 consumables in combat"
+   },
+   "kit": "apothecary",
+   "hidden": true
+  }
+ ],
+ "synergies": [
+  {
+   "id": "phantom_sentinel",
+   "name": "Phantom Sentinel",
+   "a": "barrier-tank",
+   "b": "rogue",
+   "text": "Dodging restores Barrier (6% Max HP)"
+  },
+  {
+   "id": "bloodreaver",
+   "name": "Bloodreaver",
+   "a": "drain-tank",
+   "b": "berserker",
+   "text": "Below 50% HP, +10% Lifesteal"
+  },
+  {
+   "id": "runic_bastion",
+   "name": "Runic Bastion",
+   "a": "shield-tank",
+   "b": "mage",
+   "text": "Blocking charges your next skill (+50% damage)"
+  }
+ ],
+ "fusions": [
+  {
+   "a": "arcane",
+   "b": "robin",
+   "name": "Dimensional Ambush",
+   "title": "Rift Hunter"
+  }
+ ]
+}
