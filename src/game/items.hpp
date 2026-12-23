@@ -3,6 +3,7 @@
 // affixes, the 4 lock levels, Relics (Job Cores) and set bonuses. Data: assets/data/items.json.
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -83,7 +84,14 @@ struct DropCtx {
   std::string element;             // the enemy's element (Elemental sets drop from it)
   std::string mainJob;             // biases Relics toward the hero's own job
   int minRarity = 0;
+  std::set<std::string> discovered;  // hidden jobs found so far: only their weapons and Relics drop
 };
+/** The hidden job this weapon belongs to, or "". */
+std::string hiddenJobOf(const ItemBase& b);
+/** Whether the hero may come across this piece: not if it belongs to a job still undiscovered. */
+bool itemFindable(const ItemBase& b, const std::set<std::string>& discovered);
+/** A job's exclusive weapon (its Archetype's own), or null. */
+const ItemBase* exclusiveWeapon(const std::string& jobId);
 ItemInst rollItem(const DropCtx& ctx);
 /** A fresh unique id (items received in a trade get one). */
 int64_t newItemUid();

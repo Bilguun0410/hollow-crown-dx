@@ -112,6 +112,7 @@ void NetClient::upsert(const json& p) {
   g.level = p.value("level", 1);
   g.characterId = p.value("characterId", std::string(DEFAULT_CHARACTER));
   g.cls = p.value("cls", std::string());
+  g.body = p.value("body", std::string());
   g.party = p.value("party", 0);
   g.hp = p.value("hp", 0.0), g.maxHp = p.value("maxHp", 0.0);
   // keep the party HUD live between party:update messages
@@ -226,7 +227,8 @@ void NetClient::update(double now, double dtMs, const Player& p, const GameState
               {"uid", A::accountId()},
               {"hp", std::lround(s.hero.hp)},
               {"maxHp", std::lround(A::getStats(s)["maxHp"])},
-              {"cls", jobClass(s.hero.build.mainJob)}};
+              {"cls", jobClass(s.hero.build.mainJob)},
+              {"body", bodyFor(s.hero.build.mainJob, s.hero.look)}};
   std::string key = msg.dump();
   if (key != lastMsg_) {
     conn_.send(msg);

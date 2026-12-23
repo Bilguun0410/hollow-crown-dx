@@ -44,7 +44,7 @@ void Server::run() {
 json Server::playerView(const Player& p) const {
   return {{"id", p.id},       {"x", p.x},         {"y", p.y},         {"dir", p.dir},     {"moving", p.moving},
           {"dead", p.dead},   {"name", p.name},   {"level", p.level}, {"characterId", p.characterId},
-          {"active", p.active}, {"hp", p.hp},     {"maxHp", p.maxHp}, {"party", p.party}, {"cls", p.cls}};
+          {"active", p.active}, {"hp", p.hp},     {"maxHp", p.maxHp}, {"party", p.party}, {"cls", p.cls},     {"body", p.body}};
 }
 
 void Server::broadcast(const json& msg, const Player* except) {
@@ -142,6 +142,7 @@ void Server::onMessage(Player& p, const json& msg) {
     p.characterId = msg.value("characterId", std::string()).substr(0, 32);
     p.uid = msg.value("uid", p.uid).substr(0, 40);
     p.cls = msg.value("cls", std::string()).substr(0, 12);
+    p.body = msg.value("body", std::string()).substr(0, 24);
     if (msg.contains("hp") && msg["hp"].is_number()) p.hp = std::max(0.0, msg["hp"].get<double>());
     if (msg.contains("maxHp") && msg["maxHp"].is_number()) p.maxHp = std::max(0.0, msg["maxHp"].get<double>());
     p.active = true;

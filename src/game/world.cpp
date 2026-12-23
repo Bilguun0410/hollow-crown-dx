@@ -7,6 +7,7 @@
 #include <fstream>
 
 #include "game/enemies.hpp"
+#include "game/pad.hpp"
 #include "game/progression.hpp"
 #include "game/endgame.hpp"
 #include "common/coop_rules.hpp"
@@ -60,7 +61,7 @@ WorldScene::WorldScene(NetClient* net) : net_(net) {
   world = buildWorld();
   stats = A::getStats();
 
-  const Character& ch = heroCharacter(s.hero.characterId, s.hero.look);
+  const Character& ch = heroCharacter(s);
   player = std::make_unique<Player>(*this, world.startX * TS, world.startY * TS, ch);
 
   createChests();
@@ -128,7 +129,7 @@ WorldScene::WorldScene(NetClient* net) : net_(net) {
     if (key == KEY_F6)  // test gear: a spread of sources around the hero
       for (int i = 0; i < 6; i++) {
         DropCtx ctx;
-        ctx.level = std::max(1, S().hero.level), ctx.mainJob = S().hero.build.mainJob;
+        ctx.level = std::max(1, S().hero.level), ctx.mainJob = S().hero.build.mainJob, ctx.discovered = S().discovered;
         ctx.source = i < 2 ? "monster" : i < 4 ? "chest" : "boss";
         ctx.minRarity = i >= 4 ? 3 : 0;
         dropGear(rollItem(ctx), player->x + std::cos(i) * 60, player->y + std::sin(i) * 60);
@@ -254,6 +255,8 @@ std::shared_ptr<Monster> WorldScene::spawnMonsterAt(const std::string& type, dou
 // ------------------------------------------------------------------ loop
 
 void WorldScene::update(double dt, const std::vector<int>& keysTapped) {
+  // Hit-stop: the world runs at 5% speed for a few real milliseconds; input is still read and buffered.
+  if (GetTime() * 1000 < hitStopUntil_) dt *= 0.05;
   dtMs = dt;
   now += dt;
   for (int k : keysTapped) {
@@ -264,16 +267,17 @@ void WorldScene::update(double dt, const std::vector<int>& keysTapped) {
     else if (k == KEY_H) tapped_.insert("recall");
     else if (k == KEY_U) tapped_.insert("ultimate");
   }
+  pad::Held gp = pad::held();
   PlayerInput in{
-      IsKeyDown(KEY_W) || IsKeyDown(KEY_UP),
-      IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN),
-      IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT),
-      IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT),
+      IsKeyDown(KEY_W) || IsKeyDown(KEY_UP) || gp.up,
+      IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN) || gp.down,
+      IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT) || gp.left,
+      IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT) || gp.right,
       tapped_.count("attack") > 0,
-      IsKeyDown(KEY_J) || IsKeyDown(KEY_SPACE),
-      tapped_.count("special") || IsKeyDown(KEY_K),
-      tapped_.count("dash") || IsKeyDown(KEY_L),
-      IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT),
+      IsKeyDown(KEY_J) || IsKeyDown(KEY_SPACE) || gp.attack,
+      tapped_.count("special") || IsKeyDown(KEY_K) || gp.special,
+      tapped_.count("dash") || IsKeyDown(KEY_L) || gp.dash,
+      IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT) || gp.sprint,
       tapped_.count("recall") > 0,
       tapped_.count("ultimate") > 0,
   };
@@ -284,7 +288,7 @@ void WorldScene::update(double dt, const std::vector<int>& keysTapped) {
   if (S().bot.on) in = botInput();
   stats = A::getStats();
   heroEls = heroElements(S().hero.build);
-  player->ch = &heroCharacter(S().hero.characterId, S().hero.look);  // the kit follows job changes (phase 8)
+  player->ch = &heroCharacter(S());  // the kit follows job changes (phase 8)
   S().nearShrine = dist(player->x, player->y, world.shrineX * TS + TS / 2, world.shrineY * TS + TS / 2) < 120;
   player->update(*this, now, in);
   if (tapped_.count("interact")) interact();
@@ -601,6 +605,11 @@ void WorldScene::damageEnemy(Target m, double base, DamageSource source, double 
       passive *= 1.5;
       S().heroStatus.erase("runic");
     }
+    if (st.has("relic:abyss_core")) passive *= 1 + 0.08 * A::heroDebuffs();
+    if (source == DamageSource::Melee && A::heroHas("spellforge")) {  // Spellforge Core: Spell Edge charged this hit
+      passive *= 1.5;
+      S().heroStatus.erase("spellforge");
+    }
     // playstyle: spell hits (Bolts, or Sub-infused hits) while holding a melee weapon
     bool melee = st["hasWeapon"] > 0 ? st["weaponRanged"] == 0 : !character(S().hero.characterId).rangedBasic;
     bool spell = source == DamageSource::Bolt || (heroEls.sub > Physical && heroEls.subShare > 0) ||
@@ -690,6 +699,7 @@ void WorldScene::damageEnemy(Target m, double base, DamageSource source, double 
       floatText(m.x(), e->y - e->displayH() - 24, "BREAK!", rgb(0xffd34a), 30);
       burst(Burst::Spark, m.x(), e->y - e->displayH() / 2, 18, 0xffd34a);
       shake(120, 0.006);
+      hitStop(70);
       sfx::crit();
     }
   }
@@ -730,6 +740,7 @@ void WorldScene::damageEnemy(Target m, double base, DamageSource source, double 
   if (crit) {
     sfx::crit();
     shake(80, 0.004);
+    hitStop(40);
   } else {
     sfx::hit();
   }
@@ -778,6 +789,8 @@ void WorldScene::killEnemy(Enemy* m) {
     return;
   }
   sfx::kill();
+  shake(m->def.elite ? 300 : 100, m->def.elite ? 0.01 : 0.004);  // medium tier; elites read as large
+  hitStop(m->def.elite ? 90 : 45);
   uint32_t c = monster->type == "redslime" ? 0xff8a6a : monster->type == "slime" ? 0x9be36a : 0xd6d0e6;
   burst(Burst::Puff, m->x, m->y - 20, 14, c);
   double gained = A::gainExp(m->def.exp);
@@ -792,7 +805,7 @@ void WorldScene::killEnemy(Enemy* m) {
   if (farmable && (m->def.elite || rnd() < 0.06 * (1 + stats["dropBoost"]))) {
     DropCtx ctx;
     ctx.level = m->def.level, ctx.source = m->def.elite ? "elite" : "monster", ctx.element = m->def.element;
-    ctx.mainJob = S().hero.build.mainJob;
+    ctx.mainJob = S().hero.build.mainJob, ctx.discovered = S().discovered;
     dropGear(rollItem(ctx), m->x, m->y - 16);
   }
   if (m->hasAffix("explosive")) {  // Explosive Elites: a ring, then a blast 1 s later
@@ -822,9 +835,7 @@ void WorldScene::killFeats(bool boss) {
   const Build& b = s.hero.build;
   A::featEvent("kills");
   if (s.hero.hp < stats["maxHp"] * 0.5) A::featEvent("lowHpKills");
-  int debuffs = 0;
-  for (const char* d : {"burn", "chill", "slow", "weaken"}) debuffs += A::heroHas(d) ? 1 : 0;
-  if (debuffs >= 3) A::featEvent("debuffKills");
+  if (A::heroDebuffs() >= 3) A::featEvent("debuffKills");
   if (ruleHolds(s, "summoner")) A::featEvent("summonKills");
   if (boss) {
     A::featEvent("bossKills");
@@ -845,6 +856,7 @@ void WorldScene::killBoss(Boss* b) {
     if (auto ring = r.lock()) ring->alive = false;
   sfx::roar();
   shake(900, 0.012);
+  hitStop(140);
   for (int i = 0; i < 9; i++) {
     timers.after(now, i * 110, [this, self, i] {
       burst(Burst::Puff, self->x + between(-40, 40), self->y - between(10, 90), 12, i % 2 ? 0xffffff : 0xffc36a);
@@ -877,7 +889,7 @@ void WorldScene::killBoss(Boss* b) {
     // Gear (phase 5): one Epic-or-better piece and one more roll.
     for (int k = 0; k < 2; k++) {
       DropCtx ctx;
-      ctx.level = def.level, ctx.source = "boss", ctx.element = def.element, ctx.mainJob = S().hero.build.mainJob;
+      ctx.level = def.level, ctx.source = "boss", ctx.element = def.element, ctx.mainJob = S().hero.build.mainJob, ctx.discovered = S().discovered;
       ctx.minRarity = k == 0 ? 3 : 1;
       dropGear(rollItem(ctx), b->x, b->y - 30);
     }
@@ -1169,6 +1181,7 @@ void WorldScene::updateProjectiles() {
       burst(Burst::Spark, b.x, b.y, 10, b.tint.value_or(0x9ac4ff));
       if (b.radius > 0) {  // Fireball: bursts where it lands
         magicArea(b.x, b.y, b.radius, b.power, b.tint.value_or(0xff8a3a));
+        if (hit && b.healPct > 0) A::heal(std::max(1.0, std::round(stats["maxHp"] * b.healPct)));
         if (b.burn > 0)  // Cinder Core: everything caught keeps burning
           for (auto& m : monsters_)
             if (m->active && !m->dead && dist(m->x, m->y - 20, b.x, b.y) <= b.radius) {
@@ -1659,7 +1672,7 @@ void WorldScene::riftKilled(Monster* m) {
     // The Guardian: Legendary or better, with a chance of Mythic and (tier 5+) Primordial.
     for (int k = 0; k < 2; k++) {
       DropCtx ctx;
-      ctx.level = rift::LEVEL, ctx.source = "boss", ctx.element = rift::element(rift_.tier), ctx.mainJob = S().hero.build.mainJob;
+      ctx.level = rift::LEVEL, ctx.source = "boss", ctx.element = rift::element(rift_.tier), ctx.mainJob = S().hero.build.mainJob, ctx.discovered = S().discovered;
       ctx.minRarity = k == 0 ? (rnd() < rift::primordialChance(rift_.tier) ? 6 : rnd() < rift::mythicChance(rift_.tier) ? 5 : 4) : 3;
       dropGear(rollItem(ctx), m->x + (k ? 40 : -40), m->y - 30);
     }
@@ -1990,15 +2003,33 @@ std::shared_ptr<FxImage> WorldScene::addImage(const Texture2D& t, double x, doub
 }
 
 void WorldScene::shake(double ms, double intensity) {
-  // Like Phaser: a shake that is already running is not interrupted.
-  if (now < shakeUntil_) return;
-  shakeUntil_ = now + ms;
-  shakeDur_ = ms;
-  shakeIntensity_ = intensity;
+  // Trauma model (game-feel): hits add trauma, the offset is trauma^2 times smooth noise and it
+  // decays in real time. The old Phaser-style call (duration, fraction of the view) maps onto it:
+  // 0.012 of the view for 400 ms or more is a full-strength hit.
+  double amount = std::clamp(intensity / 0.012, 0.0, 1.0) * std::clamp(ms / 400.0, 0.35, 1.0);
+  if (trauma_ <= 0) shakeReal_ = GetTime();
+  trauma_ = std::min(1.0, trauma_ + amount);
+}
+
+void WorldScene::hitStop(double ms) {
+  // Local feel only: never in co-op (the server's clock keeps running) or in scripted tests.
+  if (ms <= 0 || !S().settings.hitStop || (net_ && net_->online()) || S().bot.on || ttk_.active) return;
+  double real = GetTime() * 1000;
+  if (real < hitStopEnded_ + 150 && real >= hitStopUntil_) return;  // a short gap between stops, so kill chains don't crawl
+  hitStopUntil_ = std::max(hitStopUntil_, real + std::min(ms, 150.0));
+  hitStopEnded_ = hitStopUntil_;
 }
 
 void WorldScene::flash(double ms, Color c) {
-  flashUntil_ = GetTime() * 1000 + ms;  // real time: a paused scene must not stay faded
+  double real = GetTime() * 1000;
+  bool bright = c.r + c.g + c.b > 60;  // fades to black are not flashes
+  if (bright) {
+    // WCAG 2.3.1: at most three bright flashes a second; "reduce flashing" turns them into a faint tint.
+    if (real < flashUntil_ - flashDur_ + 333 && flashColor_.r + flashColor_.g + flashColor_.b > 60) return;
+    if (S().settings.reduceFlash) c.a = 70;
+    else c.a = 200;
+  }
+  flashUntil_ = real + ms;  // real time: a paused scene must not stay faded
   flashDur_ = ms;
   flashColor_ = c;
 }
@@ -2012,13 +2043,29 @@ void WorldScene::levelUpFx() {
 
 void WorldScene::updateCamera() {
   double W = world.width * TS, H = world.height * TS;
-  double tx = clampd(player->x - VIEW_W / 2.0, 0, W - VIEW_W);
-  double ty = clampd(player->y - 38 - VIEW_H / 2.0, 0, H - VIEW_H);
+  // Look-ahead (camera-systems): lead a little toward where the hero is heading, eased so turns don't whip.
+  double sp = std::hypot(player->vx, player->vy);
+  double goalX = 0, goalY = 0;
+  if (sp > 20 && player->mode == "move") goalX = player->vx / sp * 56, goalY = player->vy / sp * 36;
+  double kl = 1 - std::exp(-2.5 * dtMs / 1000.0);
+  leadX_ += (goalX - leadX_) * kl;
+  leadY_ += (goalY - leadY_) * kl;
+  double tx = clampd(player->x + leadX_ - VIEW_W / 2.0, 0, W - VIEW_W);
+  double ty = clampd(player->y + leadY_ - 38 - VIEW_H / 2.0, 0, H - VIEW_H);
   double k = 1 - std::pow(1 - 0.14, dtMs / (1000.0 / 60));
   camX_ += (tx - camX_) * k;
   camY_ += (ty - camY_) * k;
-  if (now < shakeUntil_) {
-    shakeOffset_ = {(float)((rnd() * 2 - 1) * shakeIntensity_ * VIEW_W), (float)((rnd() * 2 - 1) * shakeIntensity_ * VIEW_H)};
+  // Shake: decays on the real clock so it settles even while the world is frozen by a hit-stop.
+  double real = GetTime();
+  double rdt = std::clamp(real - shakeReal_, 0.0, 0.1);
+  shakeReal_ = real;
+  trauma_ = std::max(0.0, trauma_ - 1.5 * rdt);
+  double strength = std::clamp(S().settings.shake, 0.0, 1.0);
+  if (trauma_ > 0 && strength > 0) {
+    shakeT_ += rdt * 30;
+    double amt = trauma_ * trauma_ * strength;
+    shakeOffset_ = {(float)(std::sin(shakeT_ * 1.7) * 0.016 * VIEW_W * amt + std::sin(shakeT_ * 4.1) * 3 * amt),
+                    (float)(std::sin(shakeT_ * 2.3) * 0.016 * VIEW_H * amt + std::sin(shakeT_ * 3.7) * 3 * amt)};
   } else {
     shakeOffset_ = {0, 0};
   }
@@ -2147,7 +2194,8 @@ void WorldScene::draw() {
   if (net_) {
     for (auto& [id, g] : net_->ghosts) {
       Ghost* gp = &g;
-      const Character& gc = character(g.characterId);
+      // older clients send no body: theirs follows the Class
+      const Character& gc = heroCharacter(g.characterId, bodyOption(g.body) ? g.body : g.cls);
       add(g.y, [gp, &gc] {
         int fr = gc.sprite.rows.count(gp->dir) ? gc.sprite.rows.at(gp->dir) : 0;
         if (gp->moving) fr += (int)std::floor(gp->animClock * 10 / 1000) % gc.sprite.framesPerDir;
@@ -2188,7 +2236,7 @@ void WorldScene::draw() {
 
   double real = GetTime() * 1000;
   if (real < flashUntil_) {
-    float a = (float)((flashUntil_ - real) / flashDur_);
+    float a = (float)((flashUntil_ - real) / flashDur_) * (flashColor_.a / 255.0f);
     DrawRectangle(0, 0, VIEW_W, VIEW_H, withAlpha(flashColor_, a));
   }
 }
@@ -2530,7 +2578,7 @@ void WorldScene::ttkStep() {
   S().ultGauge = 0;
   if (t.balance) {
     s.heroStatus = {};
-    player->ch = &heroCharacter(s.hero.characterId, s.hero.look);
+    player->ch = &heroCharacter(s);
     bool rangedHero = st["hasWeapon"] > 0 ? st["weaponRanged"] > 0 : player->ch->rangedBasic;
     double avgDef = std::round(averageHero().at("def") * levelCurve(c.level));
     auto spawnAt = [&](const std::string& type, double x, bool attacks) {

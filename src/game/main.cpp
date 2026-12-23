@@ -27,6 +27,7 @@
 #include "game/enemies.hpp"
 #include "game/ui.hpp"
 #include "game/world.hpp"
+#include "game/pad.hpp"
 
 using namespace hc;
 
@@ -61,6 +62,7 @@ int main(int argc, char** argv) {
       int mins = i + 2 < argc ? std::atoi(argv[i + 2]) : 0;
       return runEconSim(kpm > 0 ? kpm : 6, mins > 0 ? mins : 120);
     }
+    else if (!std::strcmp(argv[i], "--save-test")) return A::saveSelfTest() ? 0 : 1;  // dev: save file safety checks
     else if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
       std::printf("usage: hollow-crown [--connect host:port] [--dev]\n");
       return 0;
@@ -130,6 +132,7 @@ int main(int argc, char** argv) {
     double dt = std::min(GetFrameTime() * 1000.0, 50.0);
     std::vector<int> keys;
     for (int k; (k = GetKeyPressed()) != 0;) keys.push_back(k);
+    pad::poll(keys);  // gamepad buttons arrive as the same key codes
     for (int k : keys) {
       if (k == KEY_F11 || (k == KEY_ENTER && (IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT)))) ToggleBorderlessWindowed();
       if (dev && k == KEY_F9 && events().debugSummon) events().debugSummon("eclipse");

@@ -77,7 +77,8 @@ class WorldScene {
   void shockwave(double x, double y, double radius);
   std::shared_ptr<FxRing> telegraph(double x, double y, double radius, double windupMs);
   std::shared_ptr<FxImage> addImage(const Texture2D& t, double x, double y);
-  void shake(double ms, double intensity);
+  void shake(double ms, double intensity);  // adds trauma; see updateCamera
+  void hitStop(double ms);                   // brief local freeze on a heavy impact (feel only)
   void flash(double ms, Color c);
   void fireEnemyShot(double x, double y, double angle, const ShotOpts& o);
   void firePlayerBolt(double x, double y, double dirX, double dirY, double power = 1.4, uint32_t tint = 0x9ac4ff, double radius = 0);
@@ -222,7 +223,9 @@ class WorldScene {
   std::set<std::string> tapped_;
   double bossDamageTaken_ = 0, nextTick_ = 0, nextRespawn_ = 0, nextRegen_ = 0, nextImmuneHint_ = 0;
   // camera
-  double camX_ = 0, camY_ = 0, shakeUntil_ = 0, shakeDur_ = 0, shakeIntensity_ = 0;
+  double camX_ = 0, camY_ = 0, leadX_ = 0, leadY_ = 0;
+  double trauma_ = 0, shakeT_ = 0, shakeReal_ = 0;          // trauma-based shake, decays in real time
+  double hitStopUntil_ = 0, hitStopEnded_ = 0;              // real-time ms (GetTime)
   double flashUntil_ = 0, flashDur_ = 0;
   Color flashColor_ = WHITE;
   Vector2 shakeOffset_{0, 0};

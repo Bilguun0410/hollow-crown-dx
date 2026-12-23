@@ -99,8 +99,16 @@ Cost socketCost(const ItemInst& it) {
 Cost runeCost(const std::string& element) { return {{shardKey(element), RUNE_SHARDS}, {"essence", 12}}; }
 
 Cost craftCost(int rarity, int level) {
-  if (rarity >= 3) return {{"gold", 120 * level + 800}, {"essence", 60 + 2 * level}, {"seals", 1}};
-  return {{"gold", 40 * level + 200}, {"essence", 15 + level / 2}};
+  // Essence always costs more than salvaging the result gives back.
+  switch (std::clamp(rarity, 0, 6)) {
+    case 0: return {{"gold", 10 * level + 50}, {"essence", 5 + level / 10}};
+    case 1: return {{"gold", 20 * level + 100}, {"essence", 10 + level / 5}};
+    case 2: return {{"gold", 40 * level + 200}, {"essence", 15 + level / 2}};
+    case 3: return {{"gold", 120 * level + 800}, {"essence", 60 + 2 * level}, {"seals", 1}};
+    case 4: return {{"gold", 300 * level + 2500}, {"essence", 150 + 4 * level}, {"seals", 3}};
+    case 5: return {{"gold", 700 * level + 6000}, {"essence", 400 + 8 * level}, {"seals", 6}};
+    default: return {{"gold", 1500 * level + 15000}, {"essence", 1000 + 15 * level}, {"seals", 12}};
+  }
 }
 
 Cost transmuteCost(int rarity, int ilvl) { return {{"gold", (20 + 5 * ilvl) * (1 + rarity)}}; }
@@ -170,6 +178,12 @@ void removeFrom(std::vector<ItemInst>& list, int64_t uid) {
   list.erase(std::remove_if(list.begin(), list.end(), [&](const ItemInst& it) { return it.uid == uid; }), list.end());
 }
 
+/** Legendary and above always carry a unique effect. */
+void rollUnique(ItemInst& it) {
+  const auto& U = itemData().uniques;
+  if (it.rar().unique && !U.empty()) it.unique = U[(size_t)between(0, (int)U.size() - 1)].id;
+}
+
 void changedWorn(bool worn) {
   if (worn) clampHeroVitals();
   saveSoon();
@@ -221,6 +235,20 @@ bool salvageItem(int64_t uid) {
   return true;
 }
 
+int salvageItems(const std::vector<int64_t>& uids) {
+  auto& pack = S().pack;
+  int n = 0;
+  for (int64_t uid : uids) {
+    auto it = std::find_if(pack.begin(), pack.end(), [&](const ItemInst& i) { return i.uid == uid; });
+    if (it == pack.end()) continue;
+    gainSalvage(*it);
+    pack.erase(it);
+    n++;
+  }
+  if (n) sfx::coin(), saveSoon();
+  return n;
+}
+
 bool sellItem(int64_t uid) {
   bool worn = false;
   std::vector<ItemInst>* list = nullptr;
@@ -234,12 +262,21 @@ bool sellItem(int64_t uid) {
   return true;
 }
 
-int salvageBelow(int maxRarity) {
+namespace {
+bool bulkSalvages(const ItemInst& it) { return autoSalvages(it) && it.enhance == 0; }
+}  // namespace
+
+int bagSalvageCount() {
+  const auto& pack = S().pack;
+  return (int)std::count_if(pack.begin(), pack.end(), bulkSalvages);
+}
+
+int salvageBag() {
   auto& s = S();
   int n = 0;
   for (size_t i = 0; i < s.pack.size();) {
     const ItemInst& it = s.pack[i];
-    if (it.rarity <= maxRarity && it.set.empty() && it.unique.empty() && it.relic.empty() && it.enhance == 0) {
+    if (bulkSalvages(it)) {
       gainSalvage(it);
       s.pack.erase(s.pack.begin() + (long)i);
       n++;
@@ -252,8 +289,8 @@ int salvageBelow(int maxRarity) {
 }
 
 bool autoSalvages(const ItemInst& it) {
-  const auto& s = S();
-  return s.autoSalvage >= 0 && it.rarity <= s.autoSalvage && it.set.empty() && it.unique.empty() && it.relic.empty();
+  // Uniques are not exempt: every Legendary and Mythic that isn't a set piece has one.
+  return it.rarity >= 0 && it.rarity <= AUTO_SALVAGE_MAX && (S().autoSalvage >> it.rarity & 1) && it.set.empty() && it.relic.empty();
 }
 
 int enhanceItem(int64_t uid) {
@@ -320,10 +357,12 @@ bool craftRune(const std::string& element) {
 bool craftItem(const std::string& baseId, int rarity) {
   auto& s = S();
   const ItemBase* b = itemData().base(baseId);
-  if (!b || !b->drops || b->slot == "relic" || (int)s.pack.size() >= PACK_SIZE) return false;
-  rarity = std::clamp(rarity, 2, 3);
+  if (!b || !b->drops || !itemFindable(*b, s.discovered) || b->slot == "relic" || (int)s.pack.size() >= PACK_SIZE) return false;
+  const auto& R = itemData().rarities;
+  if (rarity < 0 || rarity >= (int)R.size() || s.hero.level < R[(size_t)rarity].minLevel) return false;
   if (!pay(econ::craftCost(rarity, s.hero.level))) return false;
   ItemInst it = makeItem(baseId, rarity, s.hero.level);
+  rollUnique(it);
   s.pack.push_back(it);
   s.counters.crafted++;
   toast("Crafted " + itemName(it), "item", "assets/items/icons/" + b->icon + ".png", it.rar().name + " " + slotName(b->slot));
@@ -348,15 +387,14 @@ bool transmute(const std::vector<int64_t>& uids) {
   }
   const auto& R = itemData().rarities;
   int to = r + 1;
-  if (to >= (int)R.size() || to > 4 || ilvl < R[(size_t)to].minLevel) return false;  // up to Legendary
+  if (to >= (int)R.size() || ilvl < R[(size_t)to].minLevel) return false;
   if (!pay(econ::transmuteCost(r, ilvl))) return false;
   for (auto uid : uids) removeFrom(s.pack, uid);
   std::vector<const ItemBase*> bases;
   for (auto& b : itemData().bases)
-    if (b.drops && b.slot != "relic") bases.push_back(&b);
+    if (b.drops && b.slot != "relic" && itemFindable(b, s.discovered)) bases.push_back(&b);
   ItemInst out = makeItem(bases[(size_t)between(0, (int)bases.size() - 1)]->id, to, ilvl);
-  const auto& U = itemData().uniques;
-  if (out.rar().unique && !U.empty()) out.unique = U[(size_t)between(0, (int)U.size() - 1)].id;
+  rollUnique(out);
   s.pack.push_back(out);
   toast("Transmuted into " + itemName(out), "item", "assets/items/icons/" + out.def().icon + ".png", out.rar().name);
   sfx::chest();

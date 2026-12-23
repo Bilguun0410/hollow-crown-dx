@@ -116,7 +116,7 @@ static Character makePaladin() {
   c.slash = {"J / Space", 460, 76, 36, 1.45, 280};
   c.special = {"bash", "Shield Bash", "K", "assets/icons/shield.png", 3000, 10, 2.0, 70};
   c.charged = {"Judgment", 750, 2.6, 1.2, 1.2, 0, 380};
-  c.ult = {"Aegis of Dawn", "A barrier of 35% Max HP and a ring of light around you.", "assets/generated/ult_berserker.png", 20000,
+  c.ult = {"Aegis of Dawn", "A barrier of 35% Max HP and a ring of light around you.", "assets/generated/ult_paladin.png", 20000,
            2.4, "aegis"};
   return c;
 }
@@ -137,7 +137,7 @@ static Character makePyromancer() {
   c.slash = {"J / Space", 420, 0, 0, 0.6, 120};
   c.special = {"fireball", "Fireball", "K", "assets/icons/el_fire.png", 2200, 14, 1.6, 80};
   c.charged = {"Flame Fan", 700, 1.2, 1, 1, 0, 200};
-  c.ult = {"Meteor", "Three meteors crash down in front of you.", "assets/generated/ult_shadowblade.png", 20000, 3.0, "meteor"};
+  c.ult = {"Meteor", "Three meteors crash down in front of you.", "assets/generated/ult_pyromancer.png", 20000, 3.0, "meteor"};
   return c;
 }
 
@@ -157,7 +157,7 @@ static Character makePriest() {
   c.slash = {"J / Space", 460, 0, 0, 1.05, 120};
   c.special = {"mend", "Mend", "K", "assets/icons/buff_regen.png", 6000, 18, 0.6, 110};
   c.charged = {"Smite", 700, 1.0, 1, 1, 0, 200};
-  c.ult = {"Sanctuary", "Heals 50% Max HP, a barrier of 25%, and burns foes around you.", "assets/generated/ult_shadowblade.png",
+  c.ult = {"Sanctuary", "Heals 50% Max HP, a barrier of 25%, and burns foes around you.", "assets/generated/ult_priest.png",
            20000, 1.8, "sanctuary"};
   return c;
 }

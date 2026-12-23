@@ -240,6 +240,27 @@ std::map<std::string, double> enhancedMain(const ItemInst& it) {
   return m;
 }
 
+std::string hiddenJobOf(const ItemBase& b) {
+  if (b.lock.rfind("archetype:", 0) != 0) return "";
+  const ArchetypeDef* a = jobs().archetype(b.lock.substr(10));
+  if (!a || !a->hidden) return "";
+  auto js = jobs().jobsOf(a->id);
+  return js.empty() ? "" : js[0]->id;
+}
+
+bool itemFindable(const ItemBase& b, const std::set<std::string>& discovered) {
+  std::string j = hiddenJobOf(b);
+  return j.empty() || discovered.count(j) > 0;
+}
+
+const ItemBase* exclusiveWeapon(const std::string& jobId) {
+  const JobDef* j = jobs().job(jobId);
+  if (j)
+    for (auto& b : itemData().bases)
+      if (b.weapon() && b.lock == "archetype:" + j->archetype) return &b;
+  return nullptr;
+}
+
 ItemInst rollItem(const DropCtx& ctx) {
   const auto& D = itemData();
   // rarity
@@ -266,29 +287,37 @@ ItemInst rollItem(const DropCtx& ctx) {
   double lr = rnd();
   std::string lockKind = lr < 0.75 ? "universal" : lr < 0.90 ? "class" : lr < 0.98 ? "archetype" : "job";
   if (lockKind == "job") {
-    std::vector<const RelicDef*> rel;
-    for (auto& r : D.relics)
-      if (rnd() < 0.5 || r.job == ctx.mainJob) rel.push_back(&r);
-    if (rel.empty())
-      for (auto& r : D.relics) rel.push_back(&r);
+    std::vector<const RelicDef*> all, rel;
+    for (auto& r : D.relics) {
+      const JobDef* j = jobs().job(r.job);
+      if (j && (!j->hidden || ctx.discovered.count(r.job))) all.push_back(&r);
+    }
+    for (auto* r : all)
+      if (rnd() < 0.5 || r->job == ctx.mainJob) rel.push_back(r);
+    if (rel.empty()) rel = all;
     const RelicDef* r = rel[(size_t)between(0, (int)rel.size() - 1)];
     if (!ctx.mainJob.empty() && rnd() < 0.5)
-      for (auto& x : D.relics)
-        if (x.job == ctx.mainJob && rnd() < 0.6) r = &x;
+      for (auto* x : all)
+        if (x->job == ctx.mainJob && rnd() < 0.6) r = x;
     ItemInst it = makeItem("relic", std::max(rarity, 3), ctx.level);  // Relics are Epic or better
     it.relic = r->id;
     return it;
   }
   std::vector<const ItemBase*> bases;
   for (auto& b : D.bases) {
-    if (!b.drops || b.slot == "relic") continue;
+    if (!b.drops || b.slot == "relic" || !itemFindable(b, ctx.discovered)) continue;
     std::string kind = b.lock.substr(0, b.lock.find(':'));
     if (kind == lockKind) bases.push_back(&b);
   }
   if (bases.empty())
     for (auto& b : D.bases)
       if (b.drops && b.lock == "universal") bases.push_back(&b);
-  const ItemBase& b = *pick(bases);
+  const ItemBase* chosen = pick(bases);
+  // a discovered job has one weapon type to itself, so half of these drops are that one
+  if (const ItemBase* own = exclusiveWeapon(ctx.mainJob);
+      lockKind == "archetype" && own && !hiddenJobOf(*own).empty() && itemFindable(*own, ctx.discovered) && rnd() < 0.5)
+    chosen = own;
+  const ItemBase& b = *chosen;
   // set items: Epic or better, roll one fewer affix (the bonus pays it back)
   std::string setId;
   if (rarity >= 3 && rnd() < 0.35) {

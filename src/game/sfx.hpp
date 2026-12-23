@@ -7,6 +7,7 @@ namespace hc::sfx {
 void init();
 void shutdown();
 void setMuted(bool muted);
+void setVolume(double v);  // 0..1, perceptual (dB) curve
 
 void slash();
 void cut();

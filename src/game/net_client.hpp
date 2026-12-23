@@ -19,7 +19,7 @@ struct Player;
 struct GameState;
 
 struct Ghost {
-  std::string id, name, characterId, dir = "down", cls;
+  std::string id, name, characterId, dir = "down", cls, body;
   double x = 0, y = 0, tx = 0, ty = 0, animClock = 0;
   bool moving = false, dead = false;
   int level = 1, party = 0;

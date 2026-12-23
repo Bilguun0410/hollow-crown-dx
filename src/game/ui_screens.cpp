@@ -152,6 +152,45 @@ bool passiveCard(Rectangle r, const std::string& id, int rank, int hotkey, bool 
   return clickable && clickedIn({r.x, r.y - lift, r.width, r.height});
 }
 
+/** Hair style, hair colour and skin tone for the portrait, in a column `w` wide. Returns the height used. */
+float portraitControls(float x, float y, float w, Look& look) {
+  const LookData& LD = looks();
+  float y0 = y;
+  int si = 0, n = (int)LD.styles.size();
+  for (int i = 0; i < n; i++)
+    if (LD.styles[i].id == look.hair) si = i;
+  drawText("HAIR", x, y, {FontKind::Pixel, 10, col::muted});
+  if (button({x, y + 14, 28, 26}, "<", true, false, 12)) look.hair = LD.styles[(si + n - 1) % n].id;
+  drawText(LD.styles[si].label, x + w / 2, y + 16, {FontKind::Body, 19, col::text, Align::Center});
+  if (button({x + w - 28, y + 14, 28, 26}, ">", true, false, 12)) look.hair = LD.styles[(si + 1) % n].id;
+  y += 50;
+  auto swatches = [&](const char* title, const std::vector<LookOption>& opts, std::string& value) {
+    drawText(title, x, y, {FontKind::Pixel, 10, col::muted});
+    float sw = std::min(20.f, (w - 3 * (opts.size() - 1)) / opts.size());
+    for (size_t i = 0; i < opts.size(); i++) {
+      Rectangle r{x + i * (sw + 3), y + 14, sw, sw};
+      Color c{opts[i].rgb[0], opts[i].rgb[1], opts[i].rgb[2], 255};
+      DrawRectangleRec(r, c);
+      bool sel = opts[i].id == value;
+      DrawRectangleLinesEx(r, sel ? 2 : 1, sel ? col::expHi : hovered(r) ? col::lineHi : col::line);
+      if (hovered(r)) F().wantsPointer = true;
+      if (clickedIn(r)) value = opts[i].id;
+    }
+    for (auto& o : opts)
+      if (o.id == value) drawText(o.label, x + w, y - 2, {FontKind::Body, 16, col::silver, Align::Right});
+    y += 42;
+  };
+  swatches("HAIR DYE", LD.dyes, look.dye);
+  swatches("SKIN", LD.skins, look.skin);
+  return y - y0;
+}
+
+void portraitFrame(const Look& look, const std::string& bodyId, Rectangle r) {
+  DrawRectangleRec(r, rgb(0x0d1016));
+  drawPortrait(look, bodyId, {r.x + 2, r.y + 2, r.width - 4, r.height - 4});
+  DrawRectangleLinesEx(r, 2, col::line);
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------ title screen
@@ -205,9 +244,15 @@ TitleChoice titleScreen(NetClient* net) {
   if (!job && !JD.jobs.empty()) job = &JD.jobs.front(), jobId = job->id;
   const ArchetypeDef* arch = job ? JD.archetype(job->archetype) : nullptr;
   std::string classId = arch ? arch->classId : "";
-  Rectangle hp{x0, y0 + 110, 476, 392};
+  const float CARD_H = 122;
+  Rectangle hp{x0, y0 + 110, 476, 382 + CARD_H - 24};
   panel(hp);
-  heading("Choose your Main Job", hp.x + 16, hp.y + 14);
+  heading("Choose your character", hp.x + 16, hp.y + 14);
+  {
+    size_t hiddenLooks = 0;
+    for (auto& bo : bodies()) hiddenLooks += !bo.jobId.empty();
+    drawText(std::to_string(hiddenLooks) + " more to discover", hp.x + hp.width - 16, hp.y + 11, {FontKind::Body, 17, col::muted, Align::Right});
+  }
   auto pickJob = [&](const JobDef* jb) {
     if (!jb || jb->id == jobId) return;
     // Swap in the kit's default name unless the player typed their own.
@@ -218,8 +263,15 @@ TitleChoice titleScreen(NetClient* net) {
   float bw = (hp.width - 32 - 3 * 6) / 4;
   for (size_t i = 0; i < JD.classes.size(); i++) {
     const ClassDef& c = JD.classes[i];
-    Rectangle r{hp.x + 16 + i * (bw + 6), hp.y + 36, bw, 32};
-    if (button(r, c.name, true, c.id == classId, 13) && c.id != classId) {
+    Rectangle r{hp.x + 16 + i * (bw + 6), hp.y + 36, bw, CARD_H};
+    bool on = c.id == classId, hot = hovered(r);
+    if (hot) F().wantsPointer = true;
+    DrawRectangleRec(r, on ? rgb(0x22304a) : hot ? rgb(0x1c222e) : rgb(0x12151c));
+    DrawRectangleLinesEx(r, 2, on ? col::expHi : hot ? col::lineHi : col::line);
+    DrawEllipse((int)(r.x + bw / 2), (int)(r.y + CARD_H - 28), 22, 5, withAlpha(BLACK, 0.4f));
+    drawBody(c.id, r.x + bw / 2, r.y + CARD_H - 24, 1, GetTime() * 1000, on, on || hot ? WHITE : rgb(0xb4b8c4));
+    drawText(c.name, r.x + bw / 2, r.y + CARD_H - 19, {FontKind::Pixel, 12, on ? col::text : col::silver, Align::Center});
+    if (clickedIn(r) && !on) {
       auto as = JD.archetypesOf(c.id);
       if (!as.empty()) {
         auto js = JD.jobsOf(as.front()->id);
@@ -229,7 +281,7 @@ TitleChoice titleScreen(NetClient* net) {
   }
   auto archs = JD.archetypesOf(classId);
   for (size_t i = 0; i < archs.size() && i < 4; i++) {
-    Rectangle r{hp.x + 16 + i * (bw + 6), hp.y + 74, bw, 28};
+    Rectangle r{hp.x + 16 + i * (bw + 6), hp.y + 42 + CARD_H, bw, 28};
     if (button(r, archs[i]->name, true, arch && archs[i]->id == arch->id, 10) && archs[i] != arch) {
       auto js = JD.jobsOf(archs[i]->id);
       if (!js.empty()) pickJob(js.front());
@@ -238,19 +290,17 @@ TitleChoice titleScreen(NetClient* net) {
   auto js = arch ? JD.jobsOf(arch->id) : std::vector<const JobDef*>{};
   float jw = (hp.width - 32 - 6) / 2;
   for (size_t i = 0; i < js.size() && i < 2; i++) {
-    Rectangle r{hp.x + 16 + i * (jw + 6), hp.y + 108, jw, 36};
+    Rectangle r{hp.x + 16 + i * (jw + 6), hp.y + 76 + CARD_H, jw, 34};
     if (button(r, js[i]->name, true, js[i]->id == jobId, 14)) pickJob(js[i]);
   }
-  float dy = hp.y + 156;
+  float dy = hp.y + 118 + CARD_H;
   if (job) {
     const ClassDef* cd = JD.cls(classId);
-    drawCover(assets::tex(character(job->kit).art.avatar), {hp.x + 16, dy, 64, 64}, 0.2f);
-    DrawRectangleLinesEx({hp.x + 16, dy, 64, 64}, 2, col::line);
-    float ix = hp.x + 92;
+    float ix = hp.x + 16;
     drawText(jobPath(jobId), ix, dy, {FontKind::Pixel, 12, col::expHi});
     drawText(cd ? cd->role : "", ix, dy + 20, {FontKind::Body, 19, col::muted});
     drawText("Element: " + elementLabel(*job), ix, dy + 42, {FontKind::Body, 19, col::text});
-    dy += 72;
+    dy += 64;
     std::string aff = "Affinity: ";
     for (size_t i = 0; i < 2; i++) {
       for (auto& ad : JD.attributes)
@@ -288,7 +338,7 @@ TitleChoice titleScreen(NetClient* net) {
     }
     dy += ((n + 1) / 2) * 20 + 10;
   }
-  float ny = hp.y + hp.height - 50;
+  float ny = hp.y + hp.height - 42;
   drawText("NAME", hp.x + 16, ny + 9, {FontKind::Pixel, 12, col::muted});
   std::string before = name;
   textInput({hp.x + 70, ny, hp.width - 86, 34}, name, nameFocused, 14);
@@ -329,45 +379,16 @@ TitleChoice titleScreen(NetClient* net) {
   if (net && net->status() == NetClient::Status::Failed && !net->error().empty())
     drawText("Last attempt: " + net->error(), rx, ry - 6, {FontKind::Body, 16, col::hpHi});
 
-  // ---- appearance: hair style, hair colour, skin tone
-  Rectangle help{rx, ry + 10, rw, 190};
+  // ---- portrait: the face under the helmet
+  Rectangle help{rx, ry + 10, rw, 176};
   if (looks().ok()) {
-    const LookData& LD = looks();
     panel(help);
-    heading("Appearance", help.x + 14, help.y + 12);
-    Rectangle pv{help.x + 14, help.y + 34, 96, 142};
-    DrawRectangleRec(pv, rgb(0x0d1016));
-    DrawRectangleLinesEx(pv, 2, col::line);
-    BeginScissorMode((int)(pv.x * F().scale + F().offset.x), (int)(pv.y * F().scale + F().offset.y), (int)(pv.width * F().scale),
-                     (int)(pv.height * F().scale));
-    drawLookPreview(look, pv.x + pv.width / 2, pv.y + pv.height - 6, 1.4f, GetTime() * 1000);
-    EndScissorMode();
-    float lx = pv.x + pv.width + 12, lw = help.x + help.width - 14 - lx;
-    // hair style: < name >
-    int si = 0, n = (int)LD.styles.size();
-    for (int i = 0; i < n; i++)
-      if (LD.styles[i].id == look.hair) si = i;
-    drawText("HAIR", lx, help.y + 36, {FontKind::Pixel, 10, col::muted});
-    if (button({lx, help.y + 50, 28, 26}, "<", true, false, 12)) look.hair = LD.styles[(si + n - 1) % n].id;
-    drawText(LD.styles[si].label, lx + lw / 2, help.y + 52, {FontKind::Body, 19, col::text, Align::Center});
-    if (button({lx + lw - 28, help.y + 50, 28, 26}, ">", true, false, 12)) look.hair = LD.styles[(si + 1) % n].id;
-    auto swatches = [&](const char* title, const std::vector<LookOption>& opts, std::string& value, float y) {
-      drawText(title, lx, y, {FontKind::Pixel, 10, col::muted});
-      float sw = std::min(20.f, (lw - 3 * (opts.size() - 1)) / opts.size());
-      for (size_t i = 0; i < opts.size(); i++) {
-        Rectangle r{lx + i * (sw + 3), y + 14, sw, sw};
-        Color c{opts[i].rgb[0], opts[i].rgb[1], opts[i].rgb[2], 255};
-        DrawRectangleRec(r, c);
-        bool sel = opts[i].id == value;
-        DrawRectangleLinesEx(r, sel ? 2 : 1, sel ? col::expHi : hovered(r) ? col::lineHi : col::line);
-        if (hovered(r)) F().wantsPointer = true;
-        if (clickedIn(r)) value = opts[i].id;
-      }
-      for (auto& o : opts)
-        if (o.id == value) drawText(o.label, lx + lw, y, {FontKind::Body, 16, col::silver, Align::Right});
-    };
-    swatches("HAIR COLOUR", LD.dyes, look.dye, help.y + 86);
-    swatches("SKIN", LD.skins, look.skin, help.y + 128);
+    heading("Portrait", help.x + 14, help.y + 12);
+    Rectangle pv{help.x + 14, help.y + 36, 112, 112};
+    portraitFrame(look, classId, pv);
+    drawText("Under the helmet", pv.x + pv.width / 2, pv.y + pv.height + 5, {FontKind::Body, 16, col::muted, Align::Center});
+    float lx = pv.x + pv.width + 14;
+    portraitControls(lx, help.y + 36, help.x + help.width - 14 - lx, look);
   } else {
     help.height = 116;
     panel(help);
@@ -407,6 +428,73 @@ TitleChoice titleScreen(NetClient* net) {
 
 namespace {
 
+/** Hero tab, left: the body in play, the looks found so far, and the portrait. Returns the height used. */
+float looksColumn(Rectangle b) {
+  auto& s = S();
+  if (!looks().ok()) {
+    drawFit(assets::tex(character(s.hero.characterId).art.fullbody), {b.x, b.y, b.width, 420});
+    return 420;
+  }
+  const std::string& mainJob = s.hero.build.mainJob;
+  Look look = s.hero.look;
+  std::string worn = bodyFor(mainJob, look);
+  float y = b.y;
+  Rectangle stage{b.x, y, b.width, 186};
+  DrawRectangleRec(stage, rgb(0x12151c));
+  DrawRectangleLinesEx(stage, 2, col::line);
+  DrawEllipse((int)(b.x + b.width / 2), (int)(y + stage.height - 16), 36, 8, withAlpha(BLACK, 0.4f));
+  drawBody(worn, b.x + b.width / 2, y + stage.height - 10, 1.6f, GetTime() * 1000);
+  y += stage.height + 12;
+
+  // the Class body, then every skin; the ones not found yet are silhouettes
+  Look plain;
+  plain.body = "class";
+  std::string classBody = bodyFor(mainJob, plain), natural = bodyFor(mainJob, Look{});
+  std::vector<const BodyOption*> tiles = {bodyOption(classBody)};
+  int found = 0, skins = 0;
+  for (auto& o : bodies())
+    if (!o.jobId.empty()) tiles.push_back(&o), skins++, found += bodyKnown(s, o);
+  heading("Looks · " + std::to_string(found) + " / " + std::to_string(skins) + " found", b.x, y);
+  y += 20;
+  const int cols = 4;
+  float cell = (b.width - (cols - 1) * 4) / cols;
+  const BodyOption* shown = bodyOption(worn);
+  for (size_t i = 0; i < tiles.size(); i++) {
+    const BodyOption* o = tiles[i];
+    if (!o) continue;
+    Rectangle r{b.x + (i % cols) * (cell + 4), y + (i / cols) * (cell + 4), cell, cell};
+    bool known = bodyKnown(s, *o), on = o->id == worn, hot = hovered(r);
+    DrawRectangleRec(r, on ? rgb(0x22304a) : known ? rgb(0x12151c) : rgb(0x333c4e));
+    drawHelmet(o->id, {r.x + 2, r.y + 2, r.width - 4, r.height - 4}, known ? WHITE : rgb(0x05060a));
+    if (!known) drawText("?", r.x + cell / 2, r.y + cell / 2 - 7, {FontKind::Pixel, 14, col::muted, Align::Center});
+    DrawRectangleLinesEx(r, on ? 2 : 1, on ? col::expHi : hot ? col::lineHi : col::line);
+    if (hot) shown = o;
+    if (known && hot) F().wantsPointer = true;
+    if (known && clickedIn(r)) look.body = o->id == natural ? "" : o->id == classBody ? "class" : o->id;
+  }
+  y += ((tiles.size() + cols - 1) / cols) * (cell + 4) + 4;
+  if (shown) {
+    const JobDef* j = jobs().job(shown->jobId);
+    bool known = bodyKnown(s, *shown);
+    drawText(known ? shown->label : "Not found yet", b.x, y, {FontKind::Body, 19, known ? col::text : col::muted});
+    // room for the longest hint, so the page doesn't move under the mouse
+    drawTextWrapped(!j ? "Your Class armour." : known ? "Wear it with any job." : "\"" + j->discover.hint + "\"", b.x, y + 20, b.width,
+                    {FontKind::Body, 16, col::muted}, 0);
+  }
+  y += 62;
+
+  heading("Portrait", b.x, y);
+  y += 20;
+  portraitFrame(look, worn, {b.x + (b.width - 112) / 2, y, 112, 112});
+  y += 122;
+  y += portraitControls(b.x, y, b.width, look);
+  if (look.body != s.hero.look.body || !look.sameFace(s.hero.look)) {
+    s.hero.look = look;
+    A::saveSoon();
+  }
+  return y - b.y;
+}
+
 float heroTab(Rectangle b) {
   auto& s = S();
   const Character& ch = character(s.hero.characterId);
@@ -416,7 +504,7 @@ float heroTab(Rectangle b) {
 
   float colA = std::min(170.f, b.width * 0.2f), colC = std::min(240.f, b.width * 0.3f);
   float colB = b.width - colA - colC - 40;
-  drawFit(assets::tex(ch.art.fullbody), {b.x, b.y, colA, 420});
+  float leftH = looksColumn({b.x, b.y, colA, b.height});
 
   float x = b.x + colA + 20, y = b.y;
   drawText(hero.name, x, y, {FontKind::Pixel, 22, col::text});
@@ -584,7 +672,7 @@ float heroTab(Rectangle b) {
     cy += 16;
     cy += drawTextWrapped(v, cx, cy, colC, {FontKind::Body, 19, col::text}, 0) + 6;
   }
-  return std::max({420.f, y - b.y, cy - b.y}) + 10;
+  return std::max({leftH, y - b.y, cy - b.y}) + 10;
 }
 
 float passivesTab(Rectangle b) {
@@ -643,15 +731,17 @@ void drawItemCell(Rectangle r, const ItemInst* it, bool usable, const char* empt
   DrawRectangleRec(r, it ? rgb(0x1a1f2b) : rgb(0x0d1016));
   if (it) {
     Color c = rgb(it->rar().color);
+    float in = std::round(r.width * 0.11f);  // the icon sits inside the frame art
     DrawRectangleRec({r.x + 2, r.y + 2, r.width - 4, r.height - 4}, withAlpha(c, 0.10f));
-    drawFit(assets::tex("assets/items/icons/" + it->def().icon + ".png"), {r.x + 5, r.y + 5, r.width - 10, r.height - 10},
+    drawFit(assets::tex("assets/items/icons/" + it->def().icon + ".png"), {r.x + in, r.y + in, r.width - 2 * in, r.height - 2 * in},
             withAlpha(WHITE, usable ? 1.f : 0.35f));
-    DrawRectangleLinesEx(r, 2, hot ? WHITE : c);
+    drawFit(assets::tex("assets/items/frame_" + it->rar().id + ".png"), r);
+    if (hot) DrawRectangleLinesEx(r, 2, WHITE);
     if (!usable) DrawLineEx({r.x + 4, r.y + r.height - 4}, {r.x + r.width - 4, r.y + 4}, 2, withAlpha(col::hp, 0.8f));
     if (it->enhance > 0)
-      drawText("+" + std::to_string(it->enhance), r.x + r.width - 5, r.y + 4, {FontKind::Pixel, 10, col::expHi, Align::Right, 0, 1});
+      drawText("+" + std::to_string(it->enhance), r.x + r.width - 7, r.y + 7, {FontKind::Pixel, 10, col::expHi, Align::Right, 0, 1});
     for (size_t i = 0; i < it->runes.size(); i++) {
-      Vector2 c2{r.x + 9 + i * 10.f, r.y + r.height - 9};
+      Vector2 c2{r.x + 11 + i * 10.f, r.y + r.height - 11};
       if (it->runes[i].empty()) DrawCircleLinesV(c2, 3.5f, col::silver);
       else DrawCircleV(c2, 4, rgb(elementColor(elementFromId(it->runes[i]))));
     }
@@ -1045,6 +1135,83 @@ float paragonTab(Rectangle b) {
   return y + 40 - b.y;
 }
 
+// Options (game-feel / game-ui-ux / audio-design): sound, comfort and controls. Changes save at once.
+float optionsTab(Rectangle b) {
+  auto& s = S();
+  auto& o = s.settings;
+  float x = b.x, y = b.y, lx = x + 410;
+  auto label = [&](const char* name, const char* hint) {
+    drawText(name, x, y + 4, {FontKind::Pixel, 12, col::text});
+    if (hint && *hint) drawText(hint, x, y + 24, {FontKind::Body, 16, col::muted});
+  };
+  auto steps = [&](double& v, bool zeroIsOff) {  // Off / 25 / 50 / 75 / 100 %
+    float bx = lx;
+    for (int i = 0; i <= 4; i++) {
+      double val = i / 4.0;
+      std::string t = i == 0 && zeroIsOff ? "Off" : std::to_string(i * 25) + "%";
+      bool on = std::abs(v - val) < 0.01;
+      if (button({bx, y, 70, 32}, t, true, on, 11) && !on) {
+        v = val;
+        A::saveSoon();
+      }
+      bx += 76;
+    }
+  };
+  auto toggle = [&](bool& v) {
+    if (button({lx, y, 90, 32}, v ? "On" : "Off", true, v, 11)) {
+      v = !v;
+      A::saveSoon();
+    }
+  };
+
+  heading("Sound", x, y);
+  y += 28;
+  label("Sound", "M toggles it anywhere");
+  if (button({lx, y, 90, 32}, o.muted ? "Off" : "On", true, !o.muted, 11)) A::toggleMute();
+  y += 54;
+  label("Volume", "");
+  double vol = o.volume;
+  steps(o.volume, true);
+  if (vol != o.volume) sfx::setVolume(o.volume), sfx::coin();
+  y += 62;
+
+  heading("Comfort", x, y);
+  y += 28;
+  label("Screen shake", "How hard hits shake the view");
+  steps(o.shake, true);
+  y += 54;
+  label("Reduce flashing", "Bright full-screen flashes become a faint tint");
+  toggle(o.reduceFlash);
+  y += 54;
+  label("Hit pause", "A split-second freeze on crits, breaks and kills");
+  toggle(o.hitStop);
+  y += 62;
+
+  heading("Controls", x, y);
+  y += 28;
+  static const std::pair<const char*, const char*> ROWS[] = {
+      {"Move", "WASD / arrows · left stick"},
+      {"Slash (hold to charge)", "J / Space · A"},
+      {"Special", "K · X"},
+      {"Dash", "L · B"},
+      {"Interact", "E · Y"},
+      {"Ultimate", "U · RB"},
+      {"Recall", "H · LB"},
+      {"Sprint", "Shift · LT / RT / L3"},
+      {"Tonic / Ether / Draught", "1 2 3 · D-pad left / up / right"},
+      {"Pick a passive, reroll", "1-3, R · D-pad, D-pad down"},
+      {"World map", "N · Back"},
+      {"Menu", "Esc / Tab · Start"},
+  };
+  for (auto& [act, keys] : ROWS) {
+    drawText(act, x, y, {FontKind::Body, 19, col::silver});
+    drawText(keys, x + 300, y, {FontKind::Body, 19, col::text});
+    y += 26;
+  }
+  drawText("Menus use the mouse.", x, y + 6, {FontKind::Body, 17, col::muted});
+  return y + 34 - b.y;
+}
+
 }  // namespace
 
 void menu() {
@@ -1052,7 +1219,7 @@ void menu() {
   overlayDim(0.55f);
   Rectangle win = centeredWindow(880, 600);
   panel(win, 0.97f);
-  static const std::pair<const char*, const char*> TABS[] = {{"hero", "Hero"}, {"jobs", "Jobs"}, {"paragon", "Paragon"}, {"passives", "Passives"}, {"inventory", "Gear"}, {"achievements", "Achievements"}};
+  static const std::pair<const char*, const char*> TABS[] = {{"hero", "Hero"}, {"jobs", "Jobs"}, {"paragon", "Paragon"}, {"passives", "Passives"}, {"inventory", "Gear"}, {"achievements", "Achievements"}, {"options", "Options"}};
   float tx = win.x + 14;
   for (auto& [id, label] : TABS) {
     float w = measureText(label, {FontKind::Pixel, 13}).x + 28;
@@ -1071,6 +1238,7 @@ void menu() {
   else if (s.menuTab == "paragon") h = paragonTab(content);
   else if (s.menuTab == "passives") h = passivesTab(content);
   else if (s.menuTab == "inventory") h = inventoryTab(content);
+  else if (s.menuTab == "options") h = optionsTab(content);
   else h = achievementsTab(content);
   endScroll(h);
   if (s.menuTab == "inventory") drawGearTip();
@@ -1089,10 +1257,17 @@ void reveal() {
   const JobDef* jb = jobs().job(s.revealJob);
   if (!jb) return A::closeOverlay();
   overlayDim(0.82f);
-  Rectangle win = centeredWindow(620, 360);
+  const ArchetypeDef* arch = jobs().archetype(jb->archetype);
+  const BodyOption* skin = arch ? bodyOption(arch->id) : nullptr;
+  Rectangle win = centeredWindow(620, skin ? 560 : 360);
   panel(win, 0.98f);
   float cx = win.x + win.width / 2, y = win.y + 30;
-  drawText("NEW JOB DISCOVERED", cx, y, {FontKind::Pixel, 16, col::expHi, Align::Center, 0, 3});
+  if (skin) {
+    DrawEllipse((int)cx, (int)y + 144, 34, 8, withAlpha(BLACK, 0.45f));
+    drawBody(skin->id, cx, y + 150, 1.5f, GetTime() * 1000, true);
+    y += 158;
+  }
+  drawText(skin ? "NEW JOB AND LOOK DISCOVERED" : "NEW JOB DISCOVERED", cx, y, {FontKind::Pixel, 16, col::expHi, Align::Center, 0, 3});
   y += 40;
   drawText(jb->name, cx, y, {FontKind::Pixel, 40, col::text, Align::Center});
   y += 58;
@@ -1105,6 +1280,10 @@ void reveal() {
   drawText("Ascendant feat: " + jb->ascFeat.hint, cx, y, {FontKind::Body, 18, col::muted, Align::Center});
   y += 26;
   drawText("Skills: " + jb->skills[0] + " · " + jb->skills[1] + " · " + jb->skills[2], cx, y, {FontKind::Body, 19, col::text, Align::Center});
+  if (const ItemBase* wpn = exclusiveWeapon(jb->id)) {
+    y += 26;
+    drawText("Exclusive weapon: " + wpn->name + ", yours now", cx, y, {FontKind::Body, 19, col::expHi, Align::Center});
+  }
   bool isMain = s.hero.build.mainJob == jb->id;
   if (!isMain && button({cx - 250, win.y + win.height - 64, 290, 40}, "Become a " + jb->name + " now (free)", true, true, 13)) {
     A::setMainJob(jb->id, true);
@@ -1482,14 +1661,14 @@ std::string costIcon(const std::string& key) {
   if (key == "anyShard") return "assets/items/icons/shard.png";
   return hc::currency(key).icon;
 }
-/** A cost line; amounts you can't pay are red. Returns its width. */
-float costLine(float x, float y, const Cost& cost, bool draw = true) {
+/** A cost line; amounts you can't pay are red (not for a `gain`). Returns its width. */
+float costLine(float x, float y, const Cost& cost, bool draw = true, bool gain = false) {
   float x0 = x;
   for (auto& [k, n] : cost) {
     std::string t = thousands(n);
     if (draw) {
       drawFit(assets::tex(costIcon(k)), {x, y + 2, 20, 20});
-      drawText(t, x + 24, y, {FontKind::Body, 20, A::holding(k) >= n ? col::text : col::hpHi});
+      drawText(t, x + 24, y, {FontKind::Body, 20, gain || A::holding(k) >= n ? col::text : col::hpHi});
     }
     x += 24 + measureText(t, {FontKind::Body, 20}).x + 12;
   }
@@ -1499,7 +1678,8 @@ float costLine(float x, float y, const Cost& cost, bool draw = true) {
 struct ForgeUi {
   std::string tab = "enhance";
   int64_t sel = 0;
-  std::vector<int64_t> picks;  // transmute
+  std::vector<int64_t> picks;  // transmute, salvage
+  int64_t anchor = 0;          // last item clicked: Shift+click picks from here
   std::string craftSlot = "mainhand", craftBase;
   int craftRarity = 2;
   std::string note;
@@ -1523,8 +1703,12 @@ const ItemInst* findHeld(int64_t uid, bool* worn = nullptr) {
 
 void forgeNote(const std::string& t, Color c = col::text) { forgeUi.note = t, forgeUi.noteColor = c; }
 
-/** Worn items then the bag as a grid; click selects. Returns the height used. */
-float itemPicker(Rectangle area, bool bagOnly, bool multi) {
+/**
+ * Worn items then the bag as a grid; click selects. With `maxPicks` a click adds to or
+ * removes from `picks` instead, and Shift+click adds everything since the last click.
+ * Returns the height used.
+ */
+float itemPicker(Rectangle area, bool bagOnly, size_t maxPicks = 0) {
   auto& s = S();
   auto& f = forgeUi;
   const Build& build = s.hero.build;
@@ -1535,12 +1719,24 @@ float itemPicker(Rectangle area, bool bagOnly, bool multi) {
       Rectangle r{x + (k % cols) * (cell + gap), y + (k / cols) * (cell + gap), cell, cell};
       const ItemInst* it = items[k];
       drawItemCell(r, it, canEquip(*it, build), nullptr);
-      bool chosen = multi ? std::count(f.picks.begin(), f.picks.end(), it->uid) > 0 : f.sel == it->uid;
+      bool chosen = maxPicks ? std::count(f.picks.begin(), f.picks.end(), it->uid) > 0 : f.sel == it->uid;
       if (chosen) DrawRectangleLinesEx({r.x - 2, r.y - 2, r.width + 4, r.height + 4}, 3, col::expHi);
       if (clickedIn(r)) {
-        if (!multi) f.sel = it->uid, f.note.clear();
-        else if (chosen) f.picks.erase(std::remove(f.picks.begin(), f.picks.end(), it->uid), f.picks.end());
-        else if (f.picks.size() < 3) f.picks.push_back(it->uid);
+        f.note.clear();
+        auto from = std::find_if(items.begin(), items.end(), [&](const ItemInst* i) { return i->uid == f.anchor; });
+        bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+        if (!maxPicks) {
+          f.sel = it->uid;
+        } else if (shift && from != items.end()) {
+          size_t a = (size_t)(from - items.begin());
+          for (size_t i = std::min(a, k); i <= std::max(a, k) && f.picks.size() < maxPicks; i++)
+            if (!std::count(f.picks.begin(), f.picks.end(), items[i]->uid)) f.picks.push_back(items[i]->uid);
+        } else if (chosen) {
+          f.picks.erase(std::remove(f.picks.begin(), f.picks.end(), it->uid), f.picks.end());
+        } else if (f.picks.size() < maxPicks) {
+          f.picks.push_back(it->uid);
+        }
+        f.anchor = it->uid;
       }
     }
     y += ((items.size() + cols - 1) / cols) * (cell + gap) + 6;
@@ -1564,6 +1760,87 @@ float itemPicker(Rectangle area, bool bagOnly, bool multi) {
   return y - area.y;
 }
 
+/** What salvaging an item gives, added to `into` (Essence first, then shards and Runes). */
+void addSalvageYield(const ItemInst& it, Cost& into) {
+  auto add = [&](const std::string& key, int n) {
+    for (auto& [k, have] : into)
+      if (k == key) {
+        have += n;
+        return;
+      }
+    into.push_back({key, n});
+  };
+  add("essence", econ::salvageEssence(it));
+  for (auto& [el, n] : econ::salvageShards(it)) add(econ::shardKey(el), n);
+  for (auto& rune : it.runes)
+    if (!rune.empty()) add(econ::runeKey(rune), 1);
+}
+
+/** The right-hand panel for several items picked on the Salvage tab. */
+void salvagePicksPanel(Rectangle r) {
+  auto& f = forgeUi;
+  float x = r.x, y = r.y, w = r.width;
+  Cost yield;
+  std::map<int, int> byRarity;
+  int gold = 0, enhanced = 0, special = 0;
+  for (int64_t uid : f.picks) {
+    const ItemInst* it = findHeld(uid);
+    if (!it) continue;
+    addSalvageYield(*it, yield);
+    gold += econ::sellPrice(*it);
+    byRarity[it->rarity]++;
+    enhanced += it->enhance > 0;
+    special += !it->set.empty() || !it->relic.empty();
+  }
+  std::string count = std::to_string(f.picks.size());
+  drawText(count + " items picked", x, y, {FontKind::Body, 22, col::text});
+  if (button({x + w - 76, y - 2, 76, 28}, "Clear", true, false, 10)) {
+    f.picks.clear();
+    return;
+  }
+  y += 32;
+  float rx = x;
+  for (auto it = byRarity.rbegin(); it != byRarity.rend(); ++it) {  // best first
+    const RarityDef& rd = itemData().rarities[(size_t)it->first];
+    std::string t = std::to_string(it->second) + " " + rd.name;
+    float tw = measureText(t, {FontKind::Body, 17}).x;
+    if (rx > x && rx + tw > x + w) rx = x, y += 20;
+    drawText(t, rx, y, {FontKind::Body, 17, rgb(rd.color)});
+    rx += tw + 14;
+  }
+  y += 24;
+  if (enhanced || special) {
+    std::string t = "Includes ";
+    if (enhanced) t += std::to_string(enhanced) + " enhanced";
+    if (special) t += (enhanced ? " and " : "") + std::to_string(special) + " set or Relic";
+    drawText(t + ".", x, y, {FontKind::Body, 17, rgb(0xffb050)});
+    y += 24;
+  }
+  drawText("Salvage gives:", x, y + 2, {FontKind::Body, 17, col::muted});
+  y += 24;
+  float cx = x;
+  for (auto& part : yield) {
+    float cw = costLine(0, 0, {part}, false);
+    if (cx > x && cx + cw > x + w) cx = x, y += 26;
+    costLine(cx, y, {part}, true, true);
+    cx += cw;
+  }
+  y += 32;
+  float half = (w - 8) / 2;
+  if (button({x, y, half, 36}, "Salvage " + count, true, true, 12)) {
+    int n = A::salvageItems(f.picks);
+    f.picks.clear();
+    forgeNote("Salvaged " + std::to_string(n) + " items.", col::good);
+    return;
+  }
+  if (button({x + half + 8, y, half, 36}, "Sell: " + thousands(gold) + " G", true, false, 12)) {
+    int n = 0;
+    for (int64_t uid : f.picks) n += A::sellItem(uid);
+    f.picks.clear();
+    forgeNote("Sold " + std::to_string(n) + " items.", col::good);
+  }
+}
+
 /** The right-hand panel for one item. */
 void itemPanel(Rectangle r) {
   auto& f = forgeUi;
@@ -1571,7 +1848,9 @@ void itemPanel(Rectangle r) {
   const ItemInst* it = findHeld(f.sel, &worn);
   float x = r.x, y = r.y, w = r.width;
   if (!it) {
-    drawTextWrapped("Pick an item on the left.", x, y, w, {FontKind::Body, 19, col::muted}, 0);
+    drawTextWrapped(f.tab == "salvage" ? "Click items to pick them; pick as many as you like. Shift+click picks everything in between."
+                                       : "Pick an item on the left.",
+                    x, y, w, {FontKind::Body, 19, col::muted}, 0);
     return;
   }
   drawText(itemName(*it), x, y, {FontKind::Body, 22, rgb(it->rar().color)});
@@ -1683,13 +1962,11 @@ void itemPanel(Rectangle r) {
       drawTextWrapped("Take it off first to salvage or sell it.", x, y, w, {FontKind::Body, 18, col::muted}, 0);
       return;
     }
-    Cost yield{{"essence", econ::salvageEssence(*it)}};
-    for (auto& [el, n] : econ::salvageShards(*it)) yield.push_back({econ::shardKey(el), n});
-    for (auto& r2 : it->runes)
-      if (!r2.empty()) yield.push_back({econ::runeKey(r2), 1});
+    Cost yield;
+    addSalvageYield(*it, yield);
     drawText("Salvage gives:", x, y, {FontKind::Body, 17, col::muted});
     y += 24;
-    costLine(x, y, yield);
+    costLine(x, y, yield, true, true);
     y += 30;
     if (button({x, y, w, 36}, "Salvage", true, true, 13)) {
       A::salvageItem(it->uid);
@@ -1700,7 +1977,7 @@ void itemPanel(Rectangle r) {
     y += 50;
     drawText("Or sell it for:", x, y, {FontKind::Body, 17, col::muted});
     y += 24;
-    costLine(x, y, {{"gold", econ::sellPrice(*it)}});
+    costLine(x, y, {{"gold", econ::sellPrice(*it)}}, true, true);
     y += 30;
     if (button({x, y, w, 36}, "Sell", true, false, 13)) {
       A::sellItem(it->uid);
@@ -1746,7 +2023,7 @@ void forge() {
                            {"craft", "Craft"},     {"transmute", "Transmute"}, {"runes", "Runes"},     {"elixirs", "Elixirs"}};
   float tx = win.x + 16, ty = win.y + 94;
   for (auto& t : TABS) {
-    if (button({tx, ty, 140, 36}, t.label, true, f.tab == t.id, 12)) f.tab = t.id, f.note.clear(), f.picks.clear();
+    if (button({tx, ty, 140, 36}, t.label, true, f.tab == t.id, 12)) f.tab = t.id, f.note.clear(), f.picks.clear(), f.anchor = 0;
     ty += 42;
   }
   Rectangle body{win.x + 172, win.y + 94, win.width - 188, win.height - 94 - 40};
@@ -1755,28 +2032,47 @@ void forge() {
     float pw = 360;
     Rectangle list{body.x, body.y, body.width - pw - 20, body.height};
     beginScroll("forge-items", list);
-    float h = itemPicker({list.x, list.y, list.width - 14, list.height}, f.tab == "salvage", false);
+    bool salvage = f.tab == "salvage";
+    if (salvage)  // forget picks that left the bag (sold, equipped or stashed elsewhere)
+      f.picks.erase(std::remove_if(f.picks.begin(), f.picks.end(),
+                                   [](int64_t uid) {
+                                     bool worn = false;
+                                     return !findHeld(uid, &worn) || worn;
+                                   }),
+                    f.picks.end());
+    float h = itemPicker({list.x, list.y, list.width - 14, list.height}, salvage, salvage ? s.pack.size() : 0);
     endScroll(h + 10);
+    if (salvage) f.sel = f.picks.size() == 1 ? f.picks[0] : 0;
     Rectangle side{body.x + body.width - pw, body.y, pw, body.height};
     DrawRectangleRec({side.x - 10, side.y - 4, side.width + 10, side.height + 4}, rgb(0x12151c));
-    itemPanel({side.x, side.y + 4, side.width - 10, side.height - 8});
+    Rectangle inner{side.x, side.y + 4, side.width - 10, side.height - 8};
+    if (salvage && f.picks.size() > 1) salvagePicksPanel(inner);
+    else itemPanel(inner);
     if (f.tab == "salvage") {
       // bulk salvage and the auto-salvage setting
-      static const char* RN[] = {"Off", "Common", "Uncommon", "Rare"};
-      float by = side.y + side.height - 84;
-      drawText("Auto-salvage pickups up to:", side.x, by, {FontKind::Body, 16, col::muted});
-      if (button({side.x + side.width - 130, by - 4, 120, 28}, RN[s.autoSalvage + 1], true, s.autoSalvage >= 0, 11))
-        s.autoSalvage = s.autoSalvage >= 2 ? -1 : s.autoSalvage + 1, A::saveSoon();
-      int upTo = std::max(0, s.autoSalvage);
-      if (button({side.x, by + 34, side.width - 10, 34}, std::string("Salvage all ") + RN[upTo + 1] + (upTo ? " and lower" : "") + " in bag",
-                 true, false, 11)) {
-        int n = A::salvageBelow(upTo);
-        forgeNote("Salvaged " + std::to_string(n) + " items.", col::good);
+      float bw = side.width - 10, by = side.y + side.height - 178, gap = 6, cw = (bw - 2 * gap) / 3;
+      drawText("Auto-salvage pickups of these rarities:", side.x, by, {FontKind::Body, 16, col::muted});
+      by += 24;
+      for (int r = 0; r <= A::AUTO_SALVAGE_MAX; r++) {
+        const RarityDef& rd = itemData().rarities[(size_t)r];
+        Rectangle b{side.x + (r % 3) * (cw + gap), by + (r / 3) * 38, cw, 30};
+        bool on = s.autoSalvage >> r & 1;
+        if (button(b, rd.name, true, on, 10)) s.autoSalvage ^= 1 << r, A::saveSoon();
+        DrawRectangleRec({b.x, b.y + b.height + 1, b.width, 3}, withAlpha(rgb(rd.color), on ? 1.f : 0.35f));
+      }
+      by += 78;
+      drawTextWrapped("Set pieces, Relics and Primordial gear are always kept. The bag button also keeps enhanced items.", side.x, by, bw,
+                      {FontKind::Body, 15, col::muted}, 0);
+      int n = A::bagSalvageCount();
+      if (button({side.x, side.y + side.height - 38, bw, 34},
+                 !s.autoSalvage ? "Pick rarities to salvage" : "Salvage " + std::to_string(n) + " from bag", n > 0, false, 11)) {
+        n = A::salvageBag();
+        forgeNote("Salvaged " + std::to_string(n) + (n == 1 ? " item." : " items."), col::good);
       }
     }
   } else if (f.tab == "craft") {
     float x = body.x, y = body.y, w = body.width;
-    drawTextWrapped("Craft a piece at your level. Rare costs Gold and Essence; Epic also needs a Job Seal (first boss clears).", x, y, w,
+    drawTextWrapped("Craft a piece at your level, in any rarity. Epic and above also need Job Seals (from bosses).", x, y, w,
                     {FontKind::Body, 17, col::muted}, 0);
     y += 30;
     float bx = x;
@@ -1794,7 +2090,7 @@ void forge() {
     Rectangle gridArea{x, y, w - 300, body.y + body.height - y};
     beginScroll("forge-craft", gridArea);
     for (auto& b : itemData().bases) {
-      if (b.slot != f.craftSlot || !b.drops) continue;
+      if (b.slot != f.craftSlot || !b.drops || !itemFindable(b, s.discovered)) continue;
       Rectangle r{x + (k % cols) * (cell + 120 + gap), y + (k / cols) * (cell + gap), cell + 120, cell};
       ItemInst probe = makeItem(b.id, f.craftRarity, s.hero.level);
       bool usable = canEquip(probe, s.hero.build);
@@ -1811,28 +2107,34 @@ void forge() {
     endScroll(((k + cols - 1) / cols) * (cell + gap) + 12);
     float rx = x + w - 280;
     float ry = body.y + 72;
-    DrawRectangleRec({rx - 10, ry - 6, 290, 230}, rgb(0x12151c));
+    DrawRectangleRec({rx - 10, ry - 6, 290, 334}, rgb(0x12151c));
     drawText("Rarity", rx, ry, {FontKind::Body, 16, col::muted});
     ry += 24;
-    if (button({rx, ry, 126, 30}, "Rare", true, f.craftRarity == 2, 11)) f.craftRarity = 2;
-    if (button({rx + 134, ry, 126, 30}, "Epic", true, f.craftRarity == 3, 11)) f.craftRarity = 3;
-    ry += 44;
+    const auto& R = itemData().rarities;
+    for (int r = 0; r < (int)R.size(); r++) {
+      Rectangle b{rx + (r % 2) * 138, ry + (r / 2) * 40, 132, 30};
+      if (button(b, R[(size_t)r].name, true, f.craftRarity == r, 11)) f.craftRarity = r;
+      DrawRectangleRec({b.x, b.y + b.height + 1, b.width, 3}, withAlpha(rgb(R[(size_t)r].color), f.craftRarity == r ? 1.f : 0.35f));
+    }
+    ry += 40 * (((float)R.size() + 1) / 2) + 8;
+    int needLevel = R[(size_t)f.craftRarity].minLevel;
+    bool unlocked = s.hero.level >= needLevel;
     Cost c = econ::craftCost(f.craftRarity, s.hero.level);
     costLine(rx, ry, c);
     ry += 34;
     const ItemBase* cb = itemData().base(f.craftBase);
     drawText(cb ? cb->name + " · Item Lv " + std::to_string(s.hero.level) : "Pick a base", rx, ry, {FontKind::Body, 17, col::text});
     ry += 30;
-    if (button({rx, ry, 270, 40}, "Craft", cb && A::canPay(c) && (int)s.pack.size() < A::PACK_SIZE, true, 14))
+    if (button({rx, ry, 270, 40}, unlocked ? "Craft" : "Needs level " + std::to_string(needLevel), unlocked && cb && A::canPay(c) && (int)s.pack.size() < A::PACK_SIZE, true, 14))
       A::craftItem(f.craftBase, f.craftRarity);
   } else if (f.tab == "transmute") {
     float pw = 320;
     Rectangle list{body.x, body.y, body.width - pw - 20, body.height};
     beginScroll("forge-trans", list);
-    float h = itemPicker({list.x, list.y, list.width - 14, list.height}, true, true);
+    float h = itemPicker({list.x, list.y, list.width - 14, list.height}, true, 3);
     endScroll(h + 10);
     float x = body.x + body.width - pw, y = body.y + 4;
-    y += drawTextWrapped("Pick 3 items of the same rarity from your bag. They become 1 random item of the next rarity (up to Legendary), at the "
+    y += drawTextWrapped("Pick 3 items of the same rarity from your bag. They become 1 random item of the next rarity (up to Primordial), at the "
                          "highest Item Lv of the three.",
                          x, y, pw - 10, {FontKind::Body, 17, col::muted}, 0) + 14;
     std::vector<const ItemInst*> in;
@@ -1846,15 +2148,18 @@ void forge() {
     }
     drawText(std::to_string(in.size()) + " / 3 picked", x, y, {FontKind::Body, 19, col::text});
     y += 30;
-    bool ok = same && in[0]->rarity < 4 && ilvl >= itemData().rarities[(size_t)in[0]->rarity + 1].minLevel;
-    if (in.size() == 3 && !same) drawText("They must share a rarity.", x, y, {FontKind::Body, 17, col::hpHi});
-    else if (in.size() == 3 && !ok) drawText("Can't go higher here.", x, y, {FontKind::Body, 17, col::hpHi});
+    const auto& R = itemData().rarities;
+    const RarityDef* next = same && in[0]->rarity + 1 < (int)R.size() ? &R[(size_t)in[0]->rarity + 1] : nullptr;
+    bool ok = next && ilvl >= next->minLevel;
+    if (in.size() == 3 && !same) drawText("They must share a rarity, and Relics can't be used.", x, y, {FontKind::Body, 17, col::hpHi});
+    else if (same && !next) drawText("Primordial is the highest rarity.", x, y, {FontKind::Body, 17, col::hpHi});
+    else if (same && !ok)
+      drawText(next->name + " needs an item of Item Lv " + std::to_string(next->minLevel) + ".", x, y, {FontKind::Body, 17, col::hpHi});
     else if (ok) {
       Cost c = econ::transmuteCost(in[0]->rarity, ilvl);
       costLine(x, y, c);
       y += 32;
-      std::string to = itemData().rarities[(size_t)in[0]->rarity + 1].name;
-      if (button({x, y, pw - 10, 40}, "Transmute into " + to, A::canPay(c), true, 13)) {
+      if (button({x, y, pw - 10, 40}, "Transmute into " + next->name, A::canPay(c), true, 13)) {
         if (A::transmute(f.picks)) f.picks.clear();
       }
     }

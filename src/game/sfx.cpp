@@ -26,6 +26,7 @@ struct Noise { double dur = 0.15, vol = 0.15, freq = 1200, delay = 0; };
 struct Effect {
   std::vector<Sound> voices;
   int next = 0;
+  double lastPlay = -1;  // GetTime() of the last play
 };
 
 std::map<std::string, Effect> effects;
@@ -103,12 +104,20 @@ void make(const std::string& name, const std::vector<float>& buf) {
   effects[name] = std::move(e);
 }
 
-void play(const char* name) {
+// audio-design: one sweep that hits ten enemies should not play ten identical sounds on the
+// same sample (it phases into one loud buzz). Repeats within 35 ms are dropped, and the
+// frequent combat sounds vary their pitch a little so a flurry doesn't sound machine-gunned.
+void play(const char* name, bool vary = false) {
   if (!ready || muted) return;
   auto it = effects.find(name);
   if (it == effects.end()) return;
   Effect& e = it->second;
-  PlaySound(e.voices[e.next]);
+  double t = GetTime();
+  if (e.lastPlay >= 0 && t - e.lastPlay < 0.035) return;
+  e.lastPlay = t;
+  Sound& v = e.voices[e.next];
+  SetSoundPitch(v, vary ? (float)(0.94 + 0.12 * (GetRandomValue(0, 1000) / 1000.0)) : 1.0f);
+  PlaySound(v);
   e.next = (e.next + 1) % (int)e.voices.size();
 }
 
@@ -168,17 +177,24 @@ void shutdown() {
 
 void setMuted(bool m) { muted = m; }
 
-void slash() { play("slash"); }
-void cut() { play("cut"); }
-void hit() { play("hit"); }
+void setVolume(double v) {
+  // Sliders are perceptual: map 0..1 onto -40..0 dB rather than a linear gain, so the bottom
+  // half of the slider isn't nearly silent and the top half nearly unchanged.
+  v = v < 0 ? 0 : v > 1 ? 1 : v;
+  if (IsAudioDeviceReady()) SetMasterVolume(v <= 0 ? 0.f : (float)std::pow(10.0, -40.0 * (1 - v) / 20.0));
+}
+
+void slash() { play("slash", true); }
+void cut() { play("cut", true); }
+void hit() { play("hit", true); }
 void crit() { play("crit"); }
 void hurt() { play("hurt"); }
-void kill() { play("kill"); }
-void gem() { play("gem"); }
-void coin() { play("coin"); }
+void kill() { play("kill", true); }
+void gem() { play("gem", true); }
+void coin() { play("coin", true); }
 void heart() { play("heart"); }
 void drink() { play("drink"); }
-void bolt() { play("bolt"); }
+void bolt() { play("bolt", true); }
 void dash() { play("dash"); }
 void chest() { play("chest"); }
 void equip() { play("equip"); }

@@ -9,7 +9,10 @@
 #include <nlohmann/json.hpp>
 
 #include "game/assets.hpp"
+#include "game/build.hpp"
 #include "game/data.hpp"
+#include "game/progression.hpp"
+#include "game/state.hpp"
 
 namespace hc {
 
@@ -18,6 +21,7 @@ using json = nlohmann::json;
 namespace {
 
 const char* DIR = "assets/characters/hero";
+const std::string BODY_DIR = "assets/characters/bodies/";
 
 struct ClipInfo { int perDir = 1; double fps = 10; bool loop = true; std::vector<std::string> rows; };
 struct Meta {
@@ -25,6 +29,7 @@ struct Meta {
   double feetW = 22, feetH = 12, feetX = 0, feetY = 0;
   std::map<std::string, ClipInfo> clips;
   std::array<double, 3> skinRef{214, 160, 124};
+  std::map<std::string, std::vector<std::array<float, 4>>> hands;  // clip -> per frame: main x,y, off x,y
 };
 
 Meta& meta() {
@@ -59,6 +64,10 @@ LookData load() {
     for (auto& r : c["rows"]) ci.rows.push_back(r);
     m.clips[name] = ci;
   }
+  if (j.contains("hands") && j["hands"].is_object())  // tools/gen_hand_anchors.py
+    for (auto& [name, frames] : j["hands"].items())
+      for (auto& h : frames)
+        if (h.is_array() && h.size() == 4) m.hands[name].push_back({h[0].get<float>(), h[1].get<float>(), h[2].get<float>(), h[3].get<float>()});
   if (j.contains("skinRef")) m.skinRef = {j["skinRef"][0], j["skinRef"][1], j["skinRef"][2]};
   for (auto& s : j["styles"]) d.styles.push_back({s, label(s), {}});
   auto colours = [&](const char* key, std::vector<LookOption>& into) {
@@ -143,29 +152,26 @@ void recolour(Image& img, const Look& look) {
   }
 }
 
-/** Loads, recolours and registers every clip of `look` under gen/hero/<slot>/<clip>.png. */
-bool buildSheets(const Look& look, const std::string& slot, const std::string& only = "") {
-  bool any = false;
-  for (auto& [clip, ci] : meta().clips) {
-    if (!only.empty() && clip != only) continue;
+/** Loads, recolours and registers the portrait's face sheets under gen/face/<clip>.png. */
+bool buildFace(const Look& look) {
+  for (const char* clip : {"idle", "attack", "hurt"}) {
     std::string path = assets::root() + "/" + DIR + "/" + look.hair + "/" + clip + ".png";
-    if (!FileExists(path.c_str())) continue;
+    if (!FileExists(path.c_str())) return false;
     Image img = LoadImage(path.c_str());
-    if (!img.data) continue;
+    if (!img.data) return false;
     recolour(img, look);
-    assets::put("gen/hero/" + slot + "/" + clip + ".png", LoadTextureFromImage(img));
+    assets::put(std::string("gen/face/") + clip + ".png", LoadTextureFromImage(img));
     UnloadImage(img);
-    any = true;
   }
-  return any;
+  return true;
 }
 
-SheetAnim clipAnim(const std::string& slot, const std::string& clip) {
+SheetAnim clipAnim(const std::string& bodyId, const std::string& clip) {
   auto it = meta().clips.find(clip);
   if (it == meta().clips.end()) return {};
   const ClipInfo& ci = it->second;
   SheetAnim a;
-  a.url = "gen/hero/" + slot + "/" + clip + ".png";
+  a.url = BODY_DIR + bodyId + "/" + clip + ".png";
   a.frameWidth = meta().fw;
   a.frameHeight = meta().fh;
   a.framesPerDir = ci.perDir;
@@ -179,6 +185,19 @@ SheetAnim clipAnim(const std::string& slot, const std::string& clip) {
 }
 
 }  // namespace
+
+bool heroHand(const std::string& sheetUrl, int frame, bool main, float& dx, float& dy) {
+  if (sheetUrl.rfind(BODY_DIR, 0) != 0) return false;
+  size_t slash = sheetUrl.rfind('/'), dot = sheetUrl.rfind('.');
+  if (slash == std::string::npos || dot == std::string::npos || dot < slash) return false;
+  looks();  // loads the metadata
+  auto it = meta().hands.find(sheetUrl.substr(slash + 1, dot - slash - 1));
+  if (it == meta().hands.end() || frame < 0 || frame >= (int)it->second.size()) return false;
+  const auto& h = it->second[(size_t)frame];
+  dx = main ? h[0] : h[2];
+  dy = main ? h[1] : h[3];
+  return true;
+}
 
 const LookData& looks() {
   static LookData d = load();
@@ -197,21 +216,50 @@ Look validLook(Look l) {
   fix(l.hair, L.styles, d.hair);
   fix(l.dye, L.dyes, d.dye);
   fix(l.skin, L.skins, d.skin);
+  if (l.body != "class") {  // Class bodies are never picked by id: they follow the job
+    const BodyOption* b = bodyOption(l.body);
+    if (!b || b->jobId.empty()) l.body.clear();
+  }
   return l;
 }
 
-const Character& heroCharacter(const std::string& kitId, const Look& rawLook) {
-  static Character built;
-  static std::string builtKit;
-  static Look builtLook;
-  static bool have = false;
+const std::vector<BodyOption>& bodies() {
+  static const std::vector<BodyOption> list = [] {
+    std::vector<BodyOption> v;
+    const JobData& J = jobs();
+    for (auto& c : J.classes) v.push_back({c.id, c.name, ""});
+    for (auto& a : J.archetypes)
+      if (a.hidden)
+        for (auto* j : J.jobsOf(a.id)) v.push_back({a.id, j->name, j->id});
+    return v;
+  }();
+  return list;
+}
+
+const BodyOption* bodyOption(const std::string& id) {
+  for (auto& b : bodies())
+    if (b.id == id) return &b;
+  return nullptr;
+}
+
+bool bodyKnown(const GameState& s, const BodyOption& b) { return b.jobId.empty() || s.discovered.count(b.jobId) > 0; }
+
+std::string bodyFor(const std::string& mainJob, const Look& look) {
+  if (look.body != "class" && bodyOption(look.body)) return look.body;
+  const JobDef* j = jobs().job(mainJob);
+  const ArchetypeDef* a = j ? jobs().archetype(j->archetype) : nullptr;
+  if (!a) return "fighter";
+  return a->hidden && look.body.empty() ? a->id : a->classId;
+}
+
+const Character& heroCharacter(const std::string& kitId, const std::string& bodyId) {
+  static std::map<std::pair<std::string, std::string>, Character> built;  // nodes stay put: callers keep references
   const Character& kit = character(kitId);
-  if (!looks().ok()) return kit;
-  Look look = validLook(rawLook);
-  if (have && builtKit == kit.id && builtLook == look) return built;
-  if (!buildSheets(look, "player")) return kit;
+  auto key = std::make_pair(kit.id, bodyId);
+  if (auto it = built.find(key); it != built.end()) return it->second;
+  if (!looks().ok() || !bodyOption(bodyId) || !FileExists((assets::root() + "/" + BODY_DIR + bodyId + "/walk.png").c_str())) return kit;
   Character c = kit;
-  SheetAnim walk = clipAnim("player", "walk");
+  SheetAnim walk = clipAnim(bodyId, "walk");
   c.sprite.url = walk.url;
   c.sprite.frameWidth = walk.frameWidth;
   c.sprite.frameHeight = walk.frameHeight;
@@ -219,32 +267,52 @@ const Character& heroCharacter(const std::string& kitId, const Look& rawLook) {
   c.sprite.framesPerDir = walk.framesPerDir;
   c.sprite.rows = walk.rows;
   c.sprite.body = {meta().feetW, meta().feetH, meta().feetX, meta().feetY};
-  c.run = clipAnim("player", "run");
-  c.idle = clipAnim("player", "idle");
-  c.attackAnim = clipAnim("player", "attack");
-  c.skillAnim = clipAnim("player", "skill");
-  c.hurtAnim = clipAnim("player", "hurt");
-  c.dieAnim = clipAnim("player", "die");
-  built = c;
-  builtKit = kit.id;
-  builtLook = look;
-  have = true;
-  return built;
+  c.run = clipAnim(bodyId, "run");
+  c.idle = clipAnim(bodyId, "idle");
+  c.attackAnim = clipAnim(bodyId, "attack");
+  c.skillAnim = clipAnim(bodyId, "skill");
+  c.hurtAnim = clipAnim(bodyId, "hurt");
+  c.dieAnim = clipAnim(bodyId, "die");
+  return built.emplace(key, std::move(c)).first->second;
 }
 
-void drawLookPreview(const Look& rawLook, float x, float y, float scale, double timeMs) {
+const Character& heroCharacter(const GameState& s) {
+  return heroCharacter(s.hero.characterId, bodyFor(s.hero.build.mainJob, s.hero.look));
+}
+
+void drawBody(const std::string& bodyId, float x, float y, float scale, double timeMs, bool walking, Color tint) {
+  if (!looks().ok()) return;
+  SheetAnim a = clipAnim(bodyId, walking ? "walk" : "idle");
+  if (!a.has()) return;
+  int frame = a.rows["down"] + (int)std::floor(timeMs * (walking ? 6 : a.fps) / 1000) % a.framesPerDir;
+  drawFrame(assets::tex(a.url), frame, a.frameWidth, a.frameHeight, x, y, 0.5f, 1, scale, scale, 0, tint);
+}
+
+void drawHelmet(const std::string& bodyId, Rectangle box, Color tint) {
+  if (!looks().ok()) return;
+  const float side = 52;  // sheet pixels around the head, room for horns and hats
+  DrawTexturePro(assets::tex(BODY_DIR + bodyId + "/idle.png"), {meta().fw / 2.f - side / 2, 14, side, side}, box, {0, 0}, 0, tint);
+}
+
+void drawPortrait(const Look& rawLook, const std::string& bodyId, Rectangle box, Mood mood) {
   static Look shown;
   static bool have = false;
   if (!looks().ok()) return;
   Look look = validLook(rawLook);
-  if (!have || !(shown == look)) {
-    if (!buildSheets(look, "preview", "walk")) return;
+  if (!have || !shown.sameFace(look)) {
+    if (!buildFace(look)) return;
     shown = look;
     have = true;
   }
-  SheetAnim walk = clipAnim("preview", "walk");
-  int frame = walk.rows["down"] + (int)std::floor(timeMs * 6 / 1000) % walk.framesPerDir;
-  drawFrame(assets::tex(walk.url), frame, walk.frameWidth, walk.frameHeight, x, y, 0.5f, 1, scale, scale, 0, WHITE);
+  // the first "down" frame of each clip; `top` is where the head starts in it
+  struct Face { const char* clip; float cx, top; };
+  static const Face FACES[] = {{"idle", 75.5f, 29}, {"attack", 74.5f, 37}, {"hurt", 76.5f, 36}};
+  const Face& f = FACES[(int)mood];
+  const float side = 44;
+  Rectangle src{f.cx - side / 2, f.top, side, side};
+  DrawTexturePro(assets::tex(std::string("gen/face/") + f.clip + ".png"), src, box, {0, 0}, 0, WHITE);
+  src.x += (float)((int)mood * meta().fw);
+  DrawTexturePro(assets::tex(BODY_DIR + bodyId + "/bust.png"), src, box, {0, 0}, 0, WHITE);
 }
 
 }  // namespace hc

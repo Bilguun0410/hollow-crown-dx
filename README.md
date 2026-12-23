@@ -56,6 +56,10 @@ The build copies `assets/` next to the executable. To use an installed raylib in
 | M | Toggle sound |
 | F11 / Alt+Enter | Fullscreen |
 
+**Gamepad** (any SDL-recognised controller; Xbox names shown): left stick moves, A slashes (hold to charge), X special, B dash, Y interact, RB ultimate, LB recall, LT / RT / L3 sprint, D-pad left / up / right drink the Tonic / Ether / Draught (or pick passive 1–3), D-pad down rerolls, Back opens the world map and Start the menu. Menus themselves use the mouse.
+
+**Options** (Menu → Options): sound and master volume, screen-shake strength (off to 100%), reduce flashing, and the hit pause. All are saved with your hero.
+
 Saves are written automatically:
 
 | OS | Save file |
@@ -64,9 +68,26 @@ Saves are written automatically:
 | Windows | `%APPDATA%\HollowCrownDX\save.json` |
 | macOS | `~/Library/Application Support/HollowCrownDX/save.json` |
 
+Each save is written to a temporary file first and the previous good save is kept as `save.json.bak`. If `save.json` is ever damaged (a crash or a full disk), the game loads the backup. A save from a newer build is not loaded; it is copied to `save.json.newer` so a new game can't overwrite it. Set `HC_SAVE_DIR` to keep saves in another folder (portable installs, tests). `HC_SAVE_DIR=<empty scratch folder> ./hollow-crown --save-test` checks all of this.
+
 The save uses the same JSON layout as the web version's `localStorage` entry (`hollow-crown.save.v1`). To move a web hero over, paste that value into `save.json`.
 
 ## DX additions
+
+**Characters and looks.** Pick one of four helmeted bodies on the title screen: Tank, Fighter, Caster or Support; your Archetype and Job come under it. Six more looks (Dreadnought, Lancer, Spellblade, Bonecaller, Diviner, Apothecary) unlock with the hidden jobs. A hidden job brings its own look, and once found you can wear it with any job from Menu → Hero. Undiscovered ones show as silhouettes with a hint. Looks don't change stats, and co-op partners see yours.
+
+**Gear of the discovered jobs.** Each hidden job has a weapon only it can use, and two Relics. A Rare copy of the weapon goes in your bag when you discover the job; after that it can also drop, be crafted at the Forge or come from a transmute. The Relics drop like any other. None of it shows up before the job is found.
+
+| Job | Weapon | Relics |
+| --- | --- | --- |
+| Dreadnought | Dread Flail | Dread Core: Cursed Bulwark burns away your debuffs and heals 8% Max HP for each · Abyss Core: +8% damage for each debuff on you |
+| Lancer | Lance | Wyvern Core: nothing can hit you during Dragon Dive · Updraft Core: dashing through an attack readies Dragon Dive |
+| Spellblade | Runeblade | Spellforge Core: Spell Edge charges your next melee hit (+50%) · Tempest Core: Imbued Storm looses a third ring |
+| Bonecaller | Scythe | Ossuary Core: Grave Fan throws 2 more bones · Marrow Core: Bone Spirit heals 3% Max HP when it hits |
+| Diviner | Talisman | Ofuda Core: Talisman raises a 1.5 s ward · Eclipse Core: Yin-Yang Circle strikes twice |
+| Apothecary | Alembic | Volatile Core: Tonic Flask splashes 50% wider · Panacea Core: Grand Elixir refills your MP |
+
+**Portrait.** Hair style, hair dye and skin tone shape the face under the helmet, shown on the HUD and in Menu → Hero (where you can change it any time). It wears your current armour and reacts when you fight a boss or run low on HP.
 
 **Stamina Draught** (hotkey 3). Refills stamina, and sprinting costs nothing for 10 s. Sold at the shrine for 15 gems, dropped now and then by slimes, scorpions and wolves. New heroes start with one.
 
@@ -110,6 +131,15 @@ payout     = meter × (clear or fall multiplier)        → then your EXP boost 
 Base EXP follows your level, so the rush stays worth doing as you grow. Damage only counts up to a shadow's remaining HP, so overkill doesn't inflate it. Shadow contact damage is 40% of the shadow's Attack.
 
 **Falling has no death penalty.** The totem carries you out, fully healed, and pays out the meter at × 0.25. No gems are lost and it doesn't count as a death. Two new achievements reward lasting a rush (any tier, and Hard).
+
+### Art tools
+
+- `tools/gen_class_bodies.py` builds the ten helmeted bodies (`assets/characters/bodies/<id>/`) from the shared animation frames: it repaints the body as armour and adds cloth, pauldrons and helmets rendered at each frame's facing. Name bodies to rebuild only those (`gen_class_bodies.py tank onmyoji`); palettes, parts and helmets are plain data and small shapes at the top. Run it after changing the hero sheets or the hand anchors. `assets/characters/bodies/manifest.json` records where the art comes from.
+- `tools/align_hero_sheets.py` seats each hair style at the same spot on the head in every clip and stops walk, run and idle frames sliding sideways. Run it after re-exporting the hero sheets, before `gen_hand_anchors.py`; running it twice changes nothing.
+- `tools/gen_hand_anchors.py` finds the hero's hands in every frame of the hero sheets and writes them to `assets/characters/hero/cosmetics.json` (`"hands"`), so weapons and shields are held in the hand as it swings. Run it again after changing the sheets.
+- `tools/gen_job_weapons.py` draws the Dread Flail, Runeblade and Alembic (`assets/items/icons/` and `held/`).
+- `tools/gen_job_icons.py` draws the Aegis of Dawn, Meteor and Sanctuary ultimate icons (`assets/generated/ult_paladin|pyromancer|priest.png`).
+- A texture the game can't find is drawn as a placeholder and logged once as `ASSET missing: <path>`.
 
 ## Multiplayer
 

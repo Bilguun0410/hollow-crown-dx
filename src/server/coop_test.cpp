@@ -32,7 +32,7 @@ struct Client {
   Client(const std::string& n, const std::string& u, int lv, int port) : name(n), uid(u), level(lv) {
     std::string err;
     conn = net::Conn(net::connectTo("127.0.0.1", port, 2000, err));
-    send({{"t", "move"}, {"x", 100}, {"y", 100}, {"name", name}, {"level", level}, {"uid", uid}, {"characterId", "paladin"}});
+    send({{"t", "move"}, {"x", 100}, {"y", 100}, {"name", name}, {"level", level}, {"uid", uid}, {"characterId", "paladin"}, {"cls", "tank"}, {"body", "dragoon"}});
   }
   void send(const json& m) { conn.send(m), conn.flush(); }
   void pump(int ms = 150) {
@@ -72,6 +72,12 @@ int main() {
 
   Client A("Alda", "uidA", 30, port), B("Bram", "uidB", 25, port), C("Cyra", "uidC", 10, port);
   for (int i = 0; i < 3; i++) A.pump(60), B.pump(60), C.pump(60);
+  {
+    A.clear();
+    B.send({{"t", "move"}, {"x", 120}, {"y", 100}, {"name", "Bram"}, {"level", 25}, {"uid", "uidB"}, {"characterId", "paladin"}, {"cls", "tank"}, {"body", "dragoon"}});
+    A.pump();
+    check(A.last("playerMoved").value("body", "") == "dragoon", "other players receive the look a hero wears");
+  }
 
   // ---- parties
   A.send({{"t", "party:invite"}, {"to", B.id}});

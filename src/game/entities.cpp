@@ -1,4 +1,5 @@
 #include "game/entities.hpp"
+#include "game/look.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1192,6 +1193,10 @@ void Player::ultimate(WorldScene& w, double now) {
     w.flash(220, Color{160, 210, 255, 255});
     addBarrier(st["maxHp"] * 0.35);
     shieldUntil = now + 2500;
+    if (int n = A::heroDebuffs(); n > 0 && st.has("relic:dread_core")) {
+      A::heal(std::round(st["maxHp"] * 0.08 * n));
+      A::cleanseHero();
+    }
     if (st.has("relic:dawn_core")) A::heal(std::round(st["maxHp"] * 0.25));
     w.burst(Burst::Spark, cx(), cy(), 30, 0x9fd0ff);
     w.areaHit(cx(), cy() + 10, 150, u.power, 260, 4.0);
@@ -1220,6 +1225,11 @@ void Player::ultimate(WorldScene& w, double now) {
     addBarrier(st["maxHp"] * 0.25);
     w.burst(Burst::Spark, x, y - 40, 36, 0xffe08a);
     w.magicArea(cx(), cy(), 160, u.power, 0xffe08a);
+    if (st.has("relic:eclipse_core"))
+      w.timers.after(now, 500, [this, &w, p = u.power] {
+        if (mode != "dead") w.magicArea(cx(), cy(), 160, p, 0xb8a8ff);
+      });
+    if (st.has("relic:panacea_core")) A::restoreMp(st["maxMp"]);
     sfx::heart();
     return;
   }
@@ -1227,7 +1237,8 @@ void Player::ultimate(WorldScene& w, double now) {
     // Umbral Storm: two offset rings of shadow bolts; untouchable while they fly.
     w.flash(220, Color{150, 110, 255, 255});
     invulnUntil = std::max(invulnUntil, now + 1200);
-    for (int ring = 0; ring < 2; ring++) {
+    int rings = st.has("relic:tempest_core") ? 3 : 2;
+    for (int ring = 0; ring < rings; ring++) {
       w.timers.after(now, ring * 260, [this, &w, ring] {
         if (mode == "dead") return;
         sfx::bolt();
@@ -1418,6 +1429,7 @@ void Player::castFan(WorldScene& w, double now) {
   w.floatText(x, y - 104, c.name, rgb(0xffe08a), 24);
   A::meterEvent("spell");
   int n = ch->special.type == "fireball" ? 5 : 3;
+  if (A::getStats().has("relic:ossuary_core")) n += 2;
   double spread = ch->special.type == "fireball" ? 0.22 : 0.1;
   double base = std::atan2(dir.y, dir.x);
   for (int i = 0; i < n; i++)
@@ -1475,8 +1487,10 @@ void Player::special(WorldScene& w, double now) {
     }
     sfx::bolt();
     w.nextBoltBurn = st.has("relic:cinder_core") ? 0.8 : 0;
-    w.firePlayerBolt(cx() + dir.x * 20, cy() + dir.y * 20, dir.x, dir.y, skill.power, ch->boltTint, skill.radius);
-    w.nextBoltBurn = 0;
+    w.nextBoltHeal = st.has("relic:marrow_core") ? 0.03 : 0;
+    w.firePlayerBolt(cx() + dir.x * 20, cy() + dir.y * 20, dir.x, dir.y, skill.power, ch->boltTint,
+                     skill.radius * (st.has("relic:volatile_core") ? 1.5 : 1));
+    w.nextBoltBurn = 0, w.nextBoltHeal = 0;
     return;
   }
   if (skill.type == "mend") {
@@ -1488,6 +1502,7 @@ void Player::special(WorldScene& w, double now) {
     addBarrier(st["maxHp"] * 0.10 * k + (st.has("set4:grace_vestments") ? st["maxHp"] * 0.10 : 0));
     A::meterEvent("heal");
     A::cleanseHero();
+    if (st.has("relic:ofuda_core")) shieldUntil = std::max(shieldUntil, now + 1500);
     w.burst(Burst::Spark, x, y - 40, 24, 0xffe08a);
     w.floatText(x, y - 110, grace ? "Mend (Grace!)" : "Mend", rgb(0xffe08a), 24);
     w.magicArea(cx(), cy(), skill.radius, skill.power, ch->boltTint);
@@ -1512,6 +1527,7 @@ void Player::special(WorldScene& w, double now) {
 
 void Player::bolt(WorldScene& w) {
   A::recordBolt();
+  if (w.stats.has("relic:spellforge_core")) A::heroBuff("spellforge", 6000);
   sfx::bolt();
   const Dir& dir = dirOf(facing);
   w.firePlayerBolt(cx() + dir.x * 20, cy() + dir.y * 20, dir.x, dir.y, ch->special.power);
@@ -1539,6 +1555,7 @@ void Player::whirlwind(WorldScene& w, double now) {
 
   Stats st = A::getStats();
   double radius = ch->special.radius * (1 + st["reach"]) * (st.has("cyclone") ? 1.35 : 1);
+  if (st.has("relic:wyvern_core")) invulnUntil = std::max(invulnUntil, now + spinMs + 60);
   spinStrike(*this, w, radius, ch->special.power, 320, spinMs);
 }
 
@@ -1576,6 +1593,11 @@ double Player::hurt(WorldScene& w, double amount, double fromX, double fromY, in
     if (mode == "dash" && S().boss && now >= dashDodgeCountedUntil) {  // Dragoon: dashing through boss attacks
       dashDodgeCountedUntil = now + 400;
       A::featEvent("bossDashDodges");
+    }
+    if (mode == "dash" && now < readySpecial && A::getStats().has("relic:updraft_core")) {
+      readySpecial = now;
+      A::setCooldown("special", A::now(), 0);
+      w.floatText(x, y - 104, "Updraft!", rgb(0x9fe8ff), 22);
     }
     return 0;
   }
@@ -1707,6 +1729,9 @@ void Player::drawHeld(bool front) const {
     double side = facing == "left" ? -1 : 1;
     double hx = x + (facing == "down" ? (main ? 13 : -13) : facing == "up" ? (main ? -13 : 13) : side * (main ? 9 : -6));
     double hy = y - 30;
+    // The built hero's sheets know where the hands are in every frame: hold things there.
+    float hdx, hdy;
+    if (heroHand(clip ? clip->url : ch->sprite.url, frame, main, hdx, hdy)) hx = x + hdx * scale(), hy = y + hdy * scale();
     float sc = (float)(it.def().slot == "offhand" ? 0.45 : 0.55);
     if (!main && it.def().slot == "offhand") {  // shields and books: upright, no swing
       drawFrame(tex, 0, tex.width, tex.height, (float)hx, (float)hy, 0.5f, 0.5f, sc, sc, 0, rgb(0xffffff, (float)alpha),

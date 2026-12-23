@@ -217,7 +217,7 @@
    "from": "res",
    "to": "def",
    "hidden": true,
-   "power": 0.916,
+   "power": 0.852,
    "guard": 0.967
   },
   "dragoon": {
@@ -235,7 +235,7 @@
    "from": "def",
    "to": "matk",
    "hidden": true,
-   "power": 1.079,
+   "power": 1.014,
    "guard": 1.068
   },
   "necromancer": {
@@ -244,7 +244,7 @@
    "from": "def",
    "to": "mp",
    "hidden": true,
-   "power": 2.246,
+   "power": 2.066,
    "guard": 0.976
   },
   "onmyoji": {
@@ -253,7 +253,7 @@
    "from": "hp",
    "to": "res",
    "hidden": true,
-   "power": 2.983,
+   "power": 1.125,
    "guard": 1.144
   },
   "alchemy": {
@@ -262,7 +262,7 @@
    "from": "atk",
    "to": "mp",
    "hidden": true,
-   "power": 2.244,
+   "power": 1.153,
    "guard": 0.882
   }
  },

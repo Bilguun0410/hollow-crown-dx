@@ -50,7 +50,7 @@ int maxSockets(const ItemInst& it);
 Cost socketCost(const ItemInst& it);  // "anyShard": Element Shards of any kind
 Cost runeCost(const std::string& element);
 // Crafting and Transmute
-Cost craftCost(int rarity, int level);  // rarity 2 (Rare) or 3 (Epic, needs a Job Seal)
+Cost craftCost(int rarity, int level);  // any rarity; Epic and above also cost Job Seals
 Cost transmuteCost(int rarity, int ilvl);
 // Gold sinks
 Cost respecCost(int level, int timesPaid);

@@ -51,7 +51,7 @@ void main() {
 
 // Pixel art stays crisp; painted art (portraits, gear icons) is smoothed.
 bool isPixelArt(const std::string& p) {
-  for (const char* k : {"generated/", "sprites/", "anims/", "/walk.png", "/run.png", "/idle.png", "/attack.png", "/die.png"})
+  for (const char* k : {"generated/", "sprites/", "anims/", "characters/bodies/", "/walk.png", "/run.png", "/idle.png", "/attack.png", "/die.png"})
     if (p.find(k) != std::string::npos) return true;
   return false;
 }
@@ -138,7 +138,11 @@ const Texture2D& tex(const std::string& path) {
   if (it != textures.end()) return it->second;
   std::string full = rootDir + "/" + path;
   Texture2D t = FileExists(full.c_str()) ? LoadTexture(full.c_str()) : Texture2D{};
-  if (t.id == 0) return missing;
+  if (t.id == 0) {
+    static std::set<std::string> warned;  // once per path: the magenta placeholder is drawn instead
+    if (warned.insert(path).second) TraceLog(LOG_WARNING, "ASSET missing: %s", path.c_str());
+    return missing;
+  }
   if (isPixelArt(path)) {
     SetTextureFilter(t, TEXTURE_FILTER_POINT);
   } else {

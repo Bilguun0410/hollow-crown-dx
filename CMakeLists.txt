@@ -72,6 +72,7 @@ if(HC_BUILD_GAME)
 
   add_executable(hollow-crown
     src/game/main.cpp
+    src/game/pad.cpp
     src/game/data.cpp
     src/game/state.cpp
     src/game/build.cpp

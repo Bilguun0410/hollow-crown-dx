@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <cstdio>
 #include <fstream>
 #include <random>
 
@@ -69,7 +70,7 @@ void resetProgress(GameState& s, const std::string& name, const std::string& mai
   s.wallet = {{"gold", 0}, {"shards", 0}, {"essence", 0}, {"seals", 0}};
   s.bag = {{"potion", econ::FLASK_BASE}, {"ether", econ::TONIC_MAX}, {"stamina", 1}};
   s.mats.clear();
-  s.autoSalvage = -1, s.stashTabs = 1, s.flaskMax = econ::FLASK_BASE, s.flaskKills = 0, s.respecs = 0;
+  s.autoSalvage = 0, s.stashTabs = 1, s.flaskMax = econ::FLASK_BASE, s.flaskKills = 0, s.respecs = 0;
   s.elixir.clear(), s.elixirUntil = 0, s.flaskHealLeft = 0;
   s.owned.clear();
   s.equipment.clear();
@@ -143,11 +144,27 @@ void startPlaying() {
 
 std::string savePath() { return (fs::path(saveDir()) / "save.json").string(); }
 
-json readSave() {
-  std::ifstream f(savePath());
+json readSaveFile(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
   if (!f) return nullptr;
   json j = json::parse(f, nullptr, false);
   return j.is_object() ? j : json(nullptr);
+}
+
+// The live save, or the backup of the last good one if the live file is missing or corrupt
+// (a crash or a full disk mid-write). Saves from a newer build are refused, not half-loaded.
+json readSave() {
+  for (const std::string& p : {savePath(), savePath() + ".bak"}) {
+    json j = readSaveFile(p);
+    if (j.is_null()) continue;
+    if (j.value("version", 0) > SAVE_VERSION) {  // keep a copy: a new game here would overwrite it
+      std::error_code ec;
+      fs::copy_file(p, savePath() + ".newer", fs::copy_options::skip_existing, ec);
+      return nullptr;
+    }
+    return j;
+  }
+  return nullptr;
 }
 }  // namespace
 void clampHeroVitals() { clampVitals(S()); }
@@ -312,6 +329,8 @@ Stats getStats() { return getStats(S()); }
 
 std::string saveDir() {
   fs::path dir;
+  if (const char* o = std::getenv("HC_SAVE_DIR"); o && *o) dir = o;  // tests and portable installs
+  else
 #ifdef _WIN32
   if (const char* a = std::getenv("APPDATA")) dir = fs::path(a) / "HollowCrownDX";
 #elif defined(__APPLE__)
@@ -337,7 +356,7 @@ void saveNow() {
   j["hero"] = {{"name", s.hero.name}, {"characterId", s.hero.characterId}, {"level", s.hero.level}, {"exp", s.hero.exp},
                {"hp", s.hero.hp}, {"mp", s.hero.mp}, {"mainJob", s.hero.build.mainJob}, {"subJob", s.hero.build.subJob},
                {"attrs", s.hero.build.attrs}, {"jobLevels", jl},
-               {"look", {{"hair", s.hero.look.hair}, {"dye", s.hero.look.dye}, {"skin", s.hero.look.skin}}}};
+               {"look", {{"hair", s.hero.look.hair}, {"dye", s.hero.look.dye}, {"skin", s.hero.look.skin}, {"body", s.hero.look.body}}}};
   j["wallet"] = s.wallet;
   j["bag"] = s.bag;
   j["owned"] = s.owned;
@@ -350,7 +369,7 @@ void saveNow() {
     for (auto& it : s.pack) pack.push_back(itemToJson(it));
     for (auto& it : s.stash) stash.push_back(itemToJson(it));
     j["gear"] = {{"worn", worn}, {"pack", pack}, {"stash", stash}, {"filter", s.lootFilter}};
-    j["economy"] = {{"mats", s.mats},           {"autoSalvage", s.autoSalvage}, {"stashTabs", s.stashTabs},
+    j["economy"] = {{"mats", s.mats},           {"autoSalvageMask", s.autoSalvage}, {"stashTabs", s.stashTabs},
                     {"flaskMax", s.flaskMax},   {"flaskKills", s.flaskKills},   {"respecs", s.respecs},
                     {"elixir", s.elixir},       {"elixirUntil", s.elixirUntil}};
   }
@@ -379,21 +398,81 @@ void saveNow() {
                    {"rushClears", s.counters.rushClears},
                    {"rushBest", s.counters.rushBest}};
   j["achievements"] = s.achievements;
-  j["settings"] = {{"muted", s.settings.muted}, {"server", s.settings.server}};
+  j["settings"] = {{"muted", s.settings.muted},
+                   {"server", s.settings.server},
+                   {"volume", s.settings.volume},
+                   {"shake", s.settings.shake},
+                   {"reduceFlash", s.settings.reduceFlash},
+                   {"hitStop", s.settings.hitStop}};
+  // Crash-safe write (save-systems): write a temp file and check it, keep the last good save
+  // as .bak, then rename into place. A failed write never replaces a good save.
+  static bool warned = false;
+  bool ok = false;
   try {
-    std::string tmp = savePath() + ".tmp";
+    std::string path = savePath(), tmp = path + ".tmp";
     {
-      std::ofstream f(tmp);
+      std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
       f << j.dump(2);
+      f.flush();
+      ok = f.good();
     }
     std::error_code ec;
-    fs::rename(tmp, savePath(), ec);
+    if (ok) {
+      if (fs::exists(path, ec) && !readSaveFile(path).is_null()) fs::copy_file(path, path + ".bak", fs::copy_options::overwrite_existing, ec);
+      fs::rename(tmp, path, ec);
+      ok = !ec;
+    }
+    if (!ok) fs::remove(tmp, ec);
   } catch (...) {
-    // storage unavailable: play on without saving
+    ok = false;
   }
+  if (!ok && !warned) toast("Could not save your progress", "info", "", "Check free disk space; the game keeps trying.");
+  warned = !ok;
 }
 
 void saveSoon() { saveDueAt = now() + 800; }
+
+// --save-test: round trip, corrupt-primary fallback to .bak, newer-version refusal (save-systems).
+// Runs only in the folder HC_SAVE_DIR names, never in the real save folder.
+bool saveSelfTest() {
+  auto& s = S();
+  bool ok = true;
+  auto check = [&](bool c, const char* what) {
+    std::printf("%s  %s\n", c ? "PASS" : "FAIL", what);
+    ok = ok && c;
+  };
+  const char* dirEnv = std::getenv("HC_SAVE_DIR");
+  if (!dirEnv || !*dirEnv) {  // never touch the player's real save
+    std::printf("--save-test needs HC_SAVE_DIR set to an empty scratch folder\n");
+    return false;
+  }
+  std::error_code ec;
+  for (const char* ext : {"", ".bak", ".tmp", ".newer"}) fs::remove(savePath() + ext, ec);
+  newGame("Saver", "");
+  s.hero.level = 7;
+  saveNow();
+  s.hero.level = 9;
+  saveNow();  // level 7 is now the backup
+  check(readSaveFile(savePath())["hero"].value("level", 0) == 9, "save round-trips");
+  check(readSaveFile(savePath() + ".bak")["hero"].value("level", 0) == 7, "previous save kept as .bak");
+  check(!fs::exists(savePath() + ".tmp"), "no temp file left behind");
+  { std::ofstream(savePath(), std::ios::trunc) << "{\"version\": 2, \"he"; }  // a crash mid-write
+  detectSave();
+  check(s.hasSave && readSave()["hero"].value("level", 0) == 7, "corrupt save falls back to .bak");
+  s.hero.level = 11;
+  saveNow();
+  check(readSaveFile(savePath() + ".bak")["hero"].value("level", 0) == 7, "corrupt file never becomes the backup");
+  json newer = readSaveFile(savePath());
+  newer["version"] = SAVE_VERSION + 1;
+  { std::ofstream(savePath(), std::ios::trunc) << newer.dump(); }
+  fs::remove(savePath() + ".bak", ec);
+  detectSave();
+  check(!s.hasSave && fs::exists(savePath() + ".newer"), "newer save refused and kept aside");
+  for (const char* ext : {"", ".bak", ".tmp", ".newer"}) fs::remove(savePath() + ext, ec);
+  std::printf("%s\n", ok ? "SAVE_ROUNDTRIP ok" : "SAVE_ROUNDTRIP FAIL");
+  return ok;
+}
+
 
 void detectSave() {
   auto& s = S();
@@ -403,11 +482,16 @@ void detectSave() {
   if (!save.is_null() && save.contains("settings")) {
     s.settings.muted = save["settings"].value("muted", false);
     s.settings.server = save["settings"].value("server", std::string());
+    s.settings.volume = std::clamp(save["settings"].value("volume", 1.0), 0.0, 1.0);
+    s.settings.shake = std::clamp(save["settings"].value("shake", 1.0), 0.0, 1.0);
+    s.settings.reduceFlash = save["settings"].value("reduceFlash", false);
+    s.settings.hitStop = save["settings"].value("hitStop", true);
   }
   s.savedName = s.hasSave ? save["hero"].value("name", std::string()) : "";
   s.savedCharacter = s.hasSave ? save["hero"].value("characterId", std::string()) : "";
   s.savedJob = s.hasSave ? save["hero"].value("mainJob", std::string()) : "";
   sfx::setMuted(s.settings.muted);
+  sfx::setVolume(s.settings.volume);
 }
 
 void newGame(const std::string& rawName, const std::string& rawJob, const Look& look) {
@@ -465,7 +549,7 @@ void continueGame() {
   s.hero.level = std::clamp(h.value("level", 1), 1, MAX_LEVEL);
   if (h.contains("look") && h["look"].is_object()) {
     const json& lk = h["look"];
-    s.hero.look = validLook({lk.value("hair", std::string()), lk.value("dye", std::string()), lk.value("skin", std::string())});
+    s.hero.look = validLook({lk.value("hair", std::string()), lk.value("dye", std::string()), lk.value("skin", std::string()), lk.value("body", std::string())});
   }
   {
     Build& b = s.hero.build;
@@ -510,6 +594,8 @@ void continueGame() {
     }
     if (!b.subJob.empty() && !jobKnown(s, b.subJob)) b.subJob.clear();
     s.hero.characterId = kitIdFor(b);
+    const BodyOption* skin = bodyOption(s.hero.look.body);
+    if (skin && !bodyKnown(s, *skin)) s.hero.look.body.clear();
   }
   s.hero.exp = h.value("exp", 0.0);
   s.hero.hp = h.contains("hp") && h["hp"].is_number() ? h["hp"].get<double>() : -1;
@@ -553,11 +639,14 @@ void continueGame() {
     if (e.contains("mats") && e["mats"].is_object())
       for (auto& [k, v] : e["mats"].items())
         if (v.is_number()) s.mats[k] = v;
-    s.autoSalvage = e.value("autoSalvage", -1), s.stashTabs = e.value("stashTabs", 1), s.flaskMax = e.value("flaskMax", 3);
+    // older saves kept one "up to this rarity" number (-1 off .. 2 Rare)
+    int upTo = std::clamp(e.value("autoSalvage", -1), -1, 2);
+    s.autoSalvage = e.value("autoSalvageMask", (1 << (upTo + 1)) - 1) & ((1 << (AUTO_SALVAGE_MAX + 1)) - 1);
+    s.stashTabs = e.value("stashTabs", 1), s.flaskMax = e.value("flaskMax", 3);
     s.flaskKills = e.value("flaskKills", 0), s.respecs = e.value("respecs", 0);
     s.elixir = e.value("elixir", ""), s.elixirUntil = e.value("elixirUntil", (int64_t)0);
   } else {
-    s.autoSalvage = -1, s.stashTabs = std::max(1, ((int)s.stash.size() + 49) / 50), s.flaskMax = 3, s.respecs = 0;
+    s.autoSalvage = 0, s.stashTabs = std::max(1, ((int)s.stash.size() + 49) / 50), s.flaskMax = 3, s.respecs = 0;
   }
   if (s.wallet.count("gems")) s.wallet["gold"] += s.wallet["gems"], s.wallet.erase("gems");  // phase 5 saves
   mergeMap("blessings", s.blessings);
@@ -853,7 +942,7 @@ void grantLoot(const Loot& loot) {
   // Chests that held a named piece now hold a rolled item (phase 5), Uncommon or better.
   if (!loot.item.empty() || !loot.gear.empty()) {
     DropCtx ctx;
-    ctx.level = S().hero.level, ctx.source = "chest", ctx.minRarity = 1, ctx.mainJob = S().hero.build.mainJob;
+    ctx.level = S().hero.level, ctx.source = "chest", ctx.minRarity = 1, ctx.mainJob = S().hero.build.mainJob, ctx.discovered = S().discovered;
     ItemInst it = rollItem(ctx);
     const RarityDef& r = it.rar();
     if (addItem(it)) toast("Found " + itemName(it), "item", "assets/items/icons/" + it.def().icon + ".png", r.name + " " + slotName(it.def().slot));
@@ -1137,7 +1226,7 @@ void worldBossReward(const std::string& id, int exp, int gems, int shards, int t
   if (!def) return;
   {  // personal loot (phase 9): an Epic or better for each hero, shareable with party members who were there for 2 hours
     DropCtx ctx;
-    ctx.level = S().hero.level, ctx.source = "boss", ctx.minRarity = 3, ctx.mainJob = S().hero.build.mainJob;
+    ctx.level = S().hero.level, ctx.source = "boss", ctx.minRarity = 3, ctx.mainJob = S().hero.build.mainJob, ctx.discovered = S().discovered;
     ItemInst it = rollItem(ctx);
     it.droppedAt = now(), it.sharedWith = shareWith;
     if (!addItem(it)) S().stash.push_back(it);
@@ -1366,6 +1455,11 @@ bool heroHas(const std::string& status) {
 void heroBuff(const std::string& status, int64_t ms) {
   auto& until = S().heroStatus[status];
   until = std::max(until, now() + ms);
+}
+int heroDebuffs() {
+  int n = 0;
+  for (const char* d : {"burn", "chill", "slow", "weaken"}) n += heroHas(d);
+  return n;
 }
 void cleanseHero() {
   for (const char* bad : {"burn", "chill", "slow", "weaken"}) S().heroStatus.erase(bad);

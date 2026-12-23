@@ -572,6 +572,78 @@
    "job": "priest",
    "name": "Choir Core",
    "text": "Holy Bolt heals you 1% Max HP on hit"
+  },
+  {
+   "id": "dread_core",
+   "job": "dreadnought",
+   "name": "Dread Core",
+   "text": "Cursed Bulwark burns away your debuffs and heals 8% Max HP for each"
+  },
+  {
+   "id": "abyss_core",
+   "job": "dreadnought",
+   "name": "Abyss Core",
+   "text": "+8% damage for each debuff on you"
+  },
+  {
+   "id": "wyvern_core",
+   "job": "lancer",
+   "name": "Wyvern Core",
+   "text": "Nothing can hit you during Dragon Dive"
+  },
+  {
+   "id": "updraft_core",
+   "job": "lancer",
+   "name": "Updraft Core",
+   "text": "Dashing through an attack readies Dragon Dive at once"
+  },
+  {
+   "id": "spellforge_core",
+   "job": "spellblade",
+   "name": "Spellforge Core",
+   "text": "Spell Edge charges your next melee hit: +50% damage"
+  },
+  {
+   "id": "tempest_core",
+   "job": "spellblade",
+   "name": "Tempest Core",
+   "text": "Imbued Storm looses a third ring of bolts"
+  },
+  {
+   "id": "ossuary_core",
+   "job": "bonecaller",
+   "name": "Ossuary Core",
+   "text": "Grave Fan throws 2 more bones"
+  },
+  {
+   "id": "marrow_core",
+   "job": "bonecaller",
+   "name": "Marrow Core",
+   "text": "Bone Spirit heals 3% Max HP when it hits"
+  },
+  {
+   "id": "ofuda_core",
+   "job": "diviner",
+   "name": "Ofuda Core",
+   "text": "Talisman also raises a ward that blocks for 1.5 s"
+  },
+  {
+   "id": "eclipse_core",
+   "job": "diviner",
+   "name": "Eclipse Core",
+   "text": "Yin-Yang Circle strikes a second time"
+  },
+  {
+   "id": "volatile_core",
+   "job": "apothecary",
+   "name": "Volatile Core",
+   "text": "Tonic Flask splashes 50% wider"
+  },
+  {
+   "id": "panacea_core",
+   "job": "apothecary",
+   "name": "Panacea Core",
+   "text": "Grand Elixir also refills your MP"
   }
  ],
  "starter": {
@@ -591,6 +663,32 @@
   "priest": [
    "wand",
    "holy_symbol",
+   "robe"
+  ],
+  "dreadnought": [
+   "flail",
+   "shield",
+   "plate"
+  ],
+  "lancer": [
+   "lance",
+   "coat"
+  ],
+  "spellblade": [
+   "runeblade",
+   "coat"
+  ],
+  "bonecaller": [
+   "scythe",
+   "robe"
+  ],
+  "diviner": [
+   "talisman",
+   "holy_symbol",
+   "robe"
+  ],
+  "apothecary": [
+   "alembic",
    "robe"
   ],
   "_default": [
@@ -796,7 +894,7 @@
    },
    "lock": "archetype:necromancer",
    "icon": "scythe",
-   "drops": false
+   "drops": true
   },
   {
    "id": "lance",
@@ -810,7 +908,7 @@
    },
    "lock": "archetype:dragoon",
    "icon": "lance",
-   "drops": false
+   "drops": true
   },
   {
    "id": "talisman",
@@ -824,7 +922,50 @@
    },
    "lock": "archetype:onmyoji",
    "icon": "talisman",
-   "drops": false
+   "drops": true
+  },
+  {
+   "id": "flail",
+   "name": "Dread Flail",
+   "slot": "mainhand",
+   "hands": 1,
+   "attribute": "vitality",
+   "basic": "wide",
+   "main": {
+    "atk": 0.44
+   },
+   "lock": "archetype:cursed-tank",
+   "icon": "flail",
+   "drops": true
+  },
+  {
+   "id": "runeblade",
+   "name": "Runeblade",
+   "slot": "mainhand",
+   "hands": 1,
+   "attribute": "might",
+   "basic": "arc",
+   "main": {
+    "atk": 0.4,
+    "matk": 0.16
+   },
+   "lock": "archetype:magic-knight",
+   "icon": "runeblade",
+   "drops": true
+  },
+  {
+   "id": "alembic",
+   "name": "Alembic",
+   "slot": "mainhand",
+   "hands": 1,
+   "attribute": "intellect",
+   "basic": "shell",
+   "main": {
+    "matk": 0.44
+   },
+   "lock": "archetype:alchemy",
+   "icon": "alembic",
+   "drops": true
   },
   {
    "id": "shield",

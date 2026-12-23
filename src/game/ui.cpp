@@ -288,8 +288,9 @@ void hud(NetClient* net, const WorldScene* scene) {
   Vector2 c{card.x + 8 + 34, card.y + 8 + 34};
   BeginScissorMode((int)((c.x - 34) * F().scale), (int)((c.y - 34) * F().scale), (int)(68 * F().scale), (int)(68 * F().scale));
   DrawRectangle((int)c.x - 34, (int)c.y - 34, 68, 68, rgb(0x0a0c10));
-  auto emo = ch.emotes.find(heroEmote(s, st));
-  drawCover(assets::tex(emo == ch.emotes.end() ? ch.emotes.at("neutral") : emo->second), {c.x - 34, c.y - 34, 68, 68}, 0.2f);
+  std::string emo = heroEmote(s, st);
+  Mood mood = emo == "hurt" || emo == "critical" ? Mood::Hurt : emo == "angry" || emo == "serious" ? Mood::Fierce : Mood::Calm;
+  drawPortrait(s.hero.look, bodyFor(hero.build.mainJob, s.hero.look), {c.x - 34, c.y - 34, 68, 68}, mood);
   EndScissorMode();
   // round the portrait off (masking ring clipped to the card)
   BeginScissorMode((int)((card.x + 2) * F().scale), (int)((card.y + 2) * F().scale), (int)((card.width - 4) * F().scale),

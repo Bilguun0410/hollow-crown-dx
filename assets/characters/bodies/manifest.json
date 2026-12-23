@@ -1,0 +1,355 @@
+{
+ "schema_version": 1,
+ "assets": [
+  {
+   "id": "body-tank",
+   "role": "Class: Tank",
+   "path": "assets/characters/bodies/tank/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  },
+  {
+   "id": "body-fighter",
+   "role": "Class: Fighter",
+   "path": "assets/characters/bodies/fighter/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  },
+  {
+   "id": "body-caster",
+   "role": "Class: Caster",
+   "path": "assets/characters/bodies/caster/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  },
+  {
+   "id": "body-support",
+   "role": "Class: Support",
+   "path": "assets/characters/bodies/support/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  },
+  {
+   "id": "body-cursed-tank",
+   "role": "Skin: Dreadnought",
+   "path": "assets/characters/bodies/cursed-tank/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  },
+  {
+   "id": "body-dragoon",
+   "role": "Skin: Lancer",
+   "path": "assets/characters/bodies/dragoon/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  },
+  {
+   "id": "body-magic-knight",
+   "role": "Skin: Spellblade",
+   "path": "assets/characters/bodies/magic-knight/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  },
+  {
+   "id": "body-necromancer",
+   "role": "Skin: Bonecaller",
+   "path": "assets/characters/bodies/necromancer/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  },
+  {
+   "id": "body-onmyoji",
+   "role": "Skin: Diviner",
+   "path": "assets/characters/bodies/onmyoji/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  },
+  {
+   "id": "body-alchemy",
+   "role": "Skin: Apothecary",
+   "path": "assets/characters/bodies/alchemy/",
+   "status": "in-game",
+   "technical": {
+    "frame": "151x118",
+    "files": [
+     "walk",
+     "run",
+     "idle",
+     "attack",
+     "skill",
+     "hurt",
+     "die",
+     "bust"
+    ],
+    "alpha": true,
+    "anchor": "bottom-center",
+    "filtering": "nearest"
+   },
+   "source": {
+    "kind": "procedural, on AI-generated base frames",
+    "url_or_tool": "tools/gen_class_bodies.py",
+    "created_at": "2026-12-23",
+    "derived_from": "assets/characters/hero/ (Gemini sheets, per src/game/look.hpp before this change)",
+    "license": "not recorded for the base sheets; review before release"
+   },
+   "verification": {
+    "technical_checks_passed": true,
+    "native_scale_reviewed": true,
+    "in_engine_reviewed": true,
+    "approved_by": ""
+   }
+  }
+ ]
+}

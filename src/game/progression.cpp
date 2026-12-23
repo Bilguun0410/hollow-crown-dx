@@ -259,6 +259,11 @@ void reveal(const JobDef& jb) {
   s.revealJob = jb.id;
   if (s.screen == Screen::Playing && s.overlay == Overlay::None) s.overlay = Overlay::Reveal;
   toast("New job discovered: " + jb.name, "achievement", "", jb.discover.hint);
+  if (const ItemBase* w = exclusiveWeapon(jb.id)) {  // its own weapon comes with it, ready to use
+    ItemInst it = makeItem(w->id, 2, s.hero.level);
+    if (!addItem(it)) s.stash.push_back(it);
+    toast("Found " + itemName(it), "item", "assets/items/icons/" + w->icon + ".png", it.rar().name + " · " + jb.name + " only");
+  }
   sfx::achievement();
   saveSoon();
 }

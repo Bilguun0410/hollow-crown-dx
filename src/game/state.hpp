@@ -102,7 +102,7 @@ struct GameState {
   bool lootFilter = false;               // hide gear the Main Job can't use
   // ---- economy (phase 6)
   std::map<std::string, int> mats;       // materials pouch, no limit: shard_<el>, rune_<el>
-  int autoSalvage = -1;                  // salvage pickups up to this rarity (-1 off, 0 Common, 1 Uncommon, 2 Rare)
+  int autoSalvage = 0;                   // rarities salvaged on pickup, one bit each (bit 0 Common .. bit 5 Mythic)
   int stashTabs = 1;                     // 50 slots each
   int flaskMax = 3;                      // potion flask charges (bag["potion"] holds the current ones)
   int flaskKills = 0;                    // kills toward the next free charge
@@ -140,7 +140,14 @@ struct GameState {
   int riftBest = 0;                      // highest Rift tier cleared
   std::optional<RiftHud> rift;
   std::optional<ArenaHud> arena;
-  struct { bool muted = false; std::string server; } settings;
+  struct {
+    bool muted = false;
+    std::string server;
+    double volume = 1.0;       // master volume 0..1
+    double shake = 1.0;        // screen-shake strength 0..1 (accessibility)
+    bool reduceFlash = false;  // bright full-screen flashes become a faint tint
+    bool hitStop = true;       // brief freeze on heavy hits
+  } settings;
 
   // ---- session
   Screen screen = Screen::Title;
@@ -199,6 +206,7 @@ void clampHeroVitals();
 void detectSave();
 void saveNow();
 void saveSoon();
+bool saveSelfTest();  // --save-test
 /** Runs pending timers (debounced save, toast expiry, emote reset, death screen). */
 void tick();
 std::string saveDir();
@@ -222,6 +230,8 @@ bool overheated();
 bool heroHas(const std::string& status);
 void heroBuff(const std::string& status, int64_t ms);
 void cleanseHero();
+/** Harmful statuses on the hero right now (0-4). */
+int heroDebuffs();
 /** Saves and goes back to the title screen. */
 void returnToTitle();
 /** Saves and asks the app to close. */
@@ -277,9 +287,12 @@ bool pay(const std::vector<std::pair<std::string, int>>& cost);
 int holding(const std::string& key);  // wallet, pouch, or "anyShard"
 void addMat(const std::string& key, int n = 1);
 bool salvageItem(int64_t uid);
+int salvageItems(const std::vector<int64_t>& uids);  // bag items picked by hand; worn ones are skipped. Returns how many
 bool sellItem(int64_t uid);
-int salvageBelow(int maxRarity);  // bag items up to that rarity (not sets/uniques/relics/enhanced)
-bool autoSalvages(const ItemInst& it);
+constexpr int AUTO_SALVAGE_MAX = 5;  // Mythic; Primordial is never auto-salvaged
+bool autoSalvages(const ItemInst& it);  // its rarity is selected, and it isn't a set piece or Relic
+int bagSalvageCount();                  // bag items salvageBag() would take
+int salvageBag();                       // bag items of the selected rarities (not enhanced ones)
 void gainSalvage(const ItemInst& it);
 int enhanceItem(int64_t uid);  // 1 success, 0 failed (materials spent), -1 not possible
 bool reforgeItem(int64_t uid, size_t affix);

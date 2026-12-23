@@ -41,7 +41,7 @@ class Server {
     bool moving = false, dead = false, active = false;
     int level = 1;
     // phase 9: account id (stable across sessions), vitals for the party HUD, party, class
-    std::string uid, cls;
+    std::string uid, cls, body;
     double hp = 0, maxHp = 0;
     int party = 0;
     std::set<std::string> invitedBy, tradeAskedBy;  // pending invites / trade requests (player ids)
